@@ -1,2 +1,1 @@
-streamlit==1.41.0
-requests==2.32.3
+streamlit>=1.28.0
