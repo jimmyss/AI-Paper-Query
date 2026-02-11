@@ -61,6 +61,7 @@ graph = (
 Domain = Literal["AI", "Security", "Other"]
 
 ALLOWED_DOMAINS: tuple[str, ...] = ("AI", "Security", "Other")
+QUERY_TOP_K = 5
 
 CHUNK_SIZE = 600
 CHUNK_OVERLAP = 20
@@ -80,19 +81,40 @@ class UploadItem(TypedDict):
     domain: str
 
 
-class IndexingState(TypedDict, total=False):
-    """State for the indexing pipeline: route -> chunk -> embed -> insert."""
+class AgentState(TypedDict, total=False):
+    """Unified state for upload (index) and query pipelines."""
 
+    # dispatch: "upload" | "query"
+    type: str
+    # upload path
     items: List[UploadItem]
     routed: List[Dict[str, Any]]
     chunks: List[Dict[str, Any]]
-    # serializable {page_content, metadata} for insert
     documents: List[Dict[str, Any]]
-    embedded: List[Dict[str, Any]]
+    # query path
+    query: str
+    k: int
+    raw_docs: List[Dict[str, Any]]
+    results: List[Dict[str, Any]]
 
 
-async def route_node(state: IndexingState) -> Dict[str, Any]:
-    """Route each item to the correct path by domain."""
+def _route_path(state: AgentState) -> Literal["chunk", "search"]:
+    """After route node: go to chunk (upload) or search (query)."""
+    if state.get("routed") is not None:
+        return "chunk"
+    return "search"
+
+
+async def route_node(state: AgentState) -> Dict[str, Any]:
+    """Dispatch: normalize upload items into routed, or query into query+k."""
+    if state.get("type") == "query":
+        query = (state.get("query") or "").strip()
+        k = state.get("k")
+        if k is None or k < 1:
+            k = QUERY_TOP_K
+        k = min(k, 20)
+        return {"query": query, "k": k}
+    # upload
     items = state.get("items") or []
     routed = []
     for item in items:
@@ -119,7 +141,7 @@ def _get_milvus_connection_args() -> Dict[str, Any]:
     }
 
 
-async def chunk_node(state: IndexingState) -> Dict[str, Any]:
+async def chunk_node(state: AgentState) -> Dict[str, Any]:
     """Chunk document content using LangChain RecursiveCharacterTextSplitter (600/20)."""
     routed = state.get("routed") or []
     chunks = []
@@ -141,7 +163,7 @@ async def chunk_node(state: IndexingState) -> Dict[str, Any]:
     return {"chunks": chunks}
 
 
-async def embed_node(state: IndexingState) -> Dict[str, Any]:
+async def embed_node(state: AgentState) -> Dict[str, Any]:
     """Build LangChain Documents from chunks (embedding is done in Milvus via Gemini)."""
     chunks = state.get("chunks") or []
     documents = []
@@ -158,7 +180,7 @@ async def embed_node(state: IndexingState) -> Dict[str, Any]:
     return {"documents": documents}
 
 
-async def insert_and_index_node(state: IndexingState) -> Dict[str, Any]:
+async def insert_and_index_node(state: AgentState) -> Dict[str, Any]:
     """Embed with Gemini and insert into Milvus via LangChain."""
     doc_dicts = state.get("documents") or []
     if not doc_dicts:
@@ -197,21 +219,66 @@ async def insert_and_index_node(state: IndexingState) -> Dict[str, Any]:
     return {}
 
 
-def build_indexing_graph() -> Any:
-    """Build and compile the indexing pipeline graph."""
+async def search_node(state: AgentState) -> Dict[str, Any]:
+    """Build vector store and run similarity search."""
+    query = state.get("query") or ""
+    k = state.get("k") or QUERY_TOP_K
+    if not query:
+        return {"raw_docs": []}
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model="gemini-embedding-001",
+        google_api_key=os.environ.get("GOOGLE_API_KEY")
+        or os.environ.get("GEMINI_API_KEY"),
+    )
+    collection_name = os.environ.get("MILVUS_COLLECTION_NAME", "research_docs")
+    connection_args = _get_milvus_connection_args()
+    index_params = (
+        {"index_type": "FLAT", "metric_type": "L2"}
+        if connection_args.get("uri")
+        else None
+    )
+    kwargs: Dict[str, Any] = {
+        "embedding_function": embeddings,
+        "collection_name": collection_name,
+        "connection_args": connection_args,
+        "drop_old": False,
+    }
+    if index_params:
+        kwargs["index_params"] = index_params
+    vector_store = Milvus(**kwargs)
+    docs = vector_store.similarity_search(query, k=k)
+    raw_docs = [
+        {"page_content": d.page_content, "metadata": d.metadata}
+        for d in docs
+    ]
+    return {"raw_docs": raw_docs}
+
+
+async def format_results_node(state: AgentState) -> Dict[str, Any]:
+    """Shape raw docs into final results for the API."""
+    raw_docs = state.get("raw_docs") or []
+    return {"results": raw_docs}
+
+
+def build_agent_graph() -> Any:
+    """Single graph: route -> [upload: chunk->embed->insert | query: search->format] -> END."""
     g = (
-        StateGraph(IndexingState)
+        StateGraph(AgentState)
         .add_node("route", route_node)
         .add_node("chunk", chunk_node)
         .add_node("embed", embed_node)
         .add_node("insert_and_index", insert_and_index_node)
+        .add_node("search", search_node)
+        .add_node("format_results", format_results_node)
         .add_edge(START, "route")
-        .add_edge("route", "chunk")
+        .add_conditional_edges("route", _route_path, {"chunk": "chunk", "search": "search"})
         .add_edge("chunk", "embed")
         .add_edge("embed", "insert_and_index")
         .add_edge("insert_and_index", END)
+        .add_edge("search", "format_results")
+        .add_edge("format_results", END)
     )
-    return g.compile(name="indexing")
+    return g.compile(name="agent")
 
 
-indexing_graph = build_indexing_graph()
+agent_graph = build_agent_graph()

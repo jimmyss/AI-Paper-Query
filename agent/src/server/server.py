@@ -1,8 +1,17 @@
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
-from agent.graph import ALLOWED_DOMAINS, indexing_graph
+from agent.graph import ALLOWED_DOMAINS, agent_graph
+
+
+class QueryRequest(BaseModel):
+    query: str = Field(..., min_length=1, description="Search query text")
+
+    def normalized_query(self) -> str:
+        return self.query.strip()
+
 
 app = FastAPI(
     title="Research Assistant Agent",
@@ -66,6 +75,28 @@ async def upload(
             "domain": domain,
         })
 
-    await indexing_graph.ainvoke({"items": items})
+    await agent_graph.ainvoke({"items": items, "type": "upload"})
 
     return Response(status_code=201)
+
+
+@app.post(
+    "/query",
+    summary="Query the vector store",
+    description="Run retrieval over indexed documents. Returns the top-k chunks most similar to the query.",
+    responses={
+        200: {"description": "Retrieved chunks returned"},
+        400: {"description": "Invalid request (e.g. empty query)"},
+    },
+)
+async def query_endpoint(body: QueryRequest):
+    q = body.normalized_query()
+    if not q:
+        raise HTTPException(
+            status_code=400,
+            detail="query is required and cannot be empty or whitespace",
+        )
+    out = await agent_graph.ainvoke({"query": q, "type": "query"})
+    results = out.get("results") or []
+
+    return {"query": q, "results": results}
