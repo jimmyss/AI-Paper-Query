@@ -219,6 +219,12 @@ async def insert_and_index_node(state: AgentState) -> Dict[str, Any]:
     return {}
 
 
+async def translate_node(state: AgentState) -> Dict[str, Any]:
+    """Placeholder translate node: prints and passes state through."""
+    print("Translation")
+    return {}
+
+
 async def search_node(state: AgentState) -> Dict[str, Any]:
     """Build vector store and run similarity search."""
     query = state.get("query") or ""
@@ -254,29 +260,25 @@ async def search_node(state: AgentState) -> Dict[str, Any]:
     return {"raw_docs": raw_docs}
 
 
-async def format_results_node(state: AgentState) -> Dict[str, Any]:
-    """Shape raw docs into final results for the API."""
-    raw_docs = state.get("raw_docs") or []
-    return {"results": raw_docs}
-
-
 def build_agent_graph() -> Any:
-    """Single graph: route -> [upload: chunk->embed->insert | query: search->format] -> END."""
+    """Single graph: route -> [upload: chunk->embed->insert | query: translate_before->search->translate_after] -> END."""
     g = (
         StateGraph(AgentState)
         .add_node("route", route_node)
         .add_node("chunk", chunk_node)
         .add_node("embed", embed_node)
         .add_node("insert_and_index", insert_and_index_node)
+        .add_node("translate_before", translate_node)
         .add_node("search", search_node)
-        .add_node("format_results", format_results_node)
+        .add_node("translate_after", translate_node)
         .add_edge(START, "route")
-        .add_conditional_edges("route", _route_path, {"chunk": "chunk", "search": "search"})
+        .add_conditional_edges("route", _route_path, {"chunk": "chunk", "search": "translate_before"})
         .add_edge("chunk", "embed")
         .add_edge("embed", "insert_and_index")
         .add_edge("insert_and_index", END)
-        .add_edge("search", "format_results")
-        .add_edge("format_results", END)
+        .add_edge("translate_before", "search")
+        .add_edge("search", "translate_after")
+        .add_edge("translate_after", END)
     )
     return g.compile(name="agent")
 
