@@ -8,9 +8,13 @@ from agent.graph import ALLOWED_DOMAINS, agent_graph
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Search query text")
+    language: str = Field(default="en", description="User's language code (en/es/fr/it)")
 
     def normalized_query(self) -> str:
         return self.query.strip()
+
+    def normalized_language(self) -> str:
+        return self.language.lower().strip()
 
 
 app = FastAPI(
@@ -91,12 +95,13 @@ async def upload(
 )
 async def query_endpoint(body: QueryRequest):
     q = body.normalized_query()
+    lang = body.normalized_language()
     if not q:
         raise HTTPException(
             status_code=400,
             detail="query is required and cannot be empty or whitespace",
         )
-    out = await agent_graph.ainvoke({"query": q, "type": "query"})
+    out = await agent_graph.ainvoke({"query": q, "language": lang, "type": "query"})
     results = out.get("results") or []
 
     return {"query": q, "results": results}

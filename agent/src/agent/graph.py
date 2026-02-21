@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal
+
+import httpx
 
 from langchain_core.documents import Document
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -14,6 +17,7 @@ from langgraph.graph import START, END, StateGraph
 from langgraph.runtime import Runtime
 from typing_extensions import TypedDict
 
+logger = logging.getLogger(__name__)
 
 class Context(TypedDict):
     """Context parameters for the agent.
@@ -93,6 +97,8 @@ class AgentState(TypedDict, total=False):
     documents: List[Dict[str, Any]]
     # query path
     query: str
+    language: str          # user's requested language, e.g. "es" (defaults to "en")
+    translated_query: str  # query translated to English for vector search
     k: int
     raw_docs: List[Dict[str, Any]]
     results: List[Dict[str, Any]]
@@ -107,7 +113,16 @@ def _route_path(state: AgentState) -> Literal["chunk", "search"]:
 
 async def route_node(state: AgentState) -> Dict[str, Any]:
     """Dispatch: normalize upload items into routed, or query into query+k."""
-    if state.get("type") == "query":
+    operation_type = state.get("type", "").strip().lower()
+
+    # operation type checking
+    if operation_type not in ["query", "upload"]:
+        logger.error(f"Invalid operation type: {operation_type}")
+        raise ValueError(
+            f"Invalid type '{operation_type}'. Must be 'query' or 'upload'."
+        )
+    
+    if operation_type == "query":
         query = (state.get("query") or "").strip()
         k = state.get("k")
         if k is None or k < 1:
@@ -115,19 +130,20 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
         k = min(k, 20)
         return {"query": query, "k": k}
     # upload
-    items = state.get("items") or []
-    routed = []
-    for item in items:
-        domain = item.get("domain", "Other")
-        if domain not in ALLOWED_DOMAINS:
-            domain = "Other"
-        routed.append({
-            "name": item["name"],
-            "content": item["content"],
-            "domain": domain,
-            "path": domain,
-        })
-    return {"routed": routed}
+    elif operation_type == "upload":
+        items = state.get("items") or []
+        routed = []
+        for item in items:
+            domain = item.get("domain", "Other")
+            if domain not in ALLOWED_DOMAINS:
+                domain = "Other"
+            routed.append({
+                "name": item["name"],
+                "content": item["content"],
+                "domain": domain,
+                "path": domain,
+            })
+        return {"routed": routed}
 
 
 def _get_milvus_connection_args() -> Dict[str, Any]:
@@ -219,15 +235,64 @@ async def insert_and_index_node(state: AgentState) -> Dict[str, Any]:
     return {}
 
 
-async def translate_node(state: AgentState) -> Dict[str, Any]:
-    """Placeholder translate node: prints and passes state through."""
-    print("Translation")
-    return {}
+async def translate_before_node(state: AgentState) -> Dict[str, Any]:
+    """Translate user query to English before vector search.
+
+    If the query is already in English, passes it through unchanged.
+    Stores the result in translated_query so search_node uses English text.
+    """
+    query = state.get("query") or ""
+    language = (state.get("language") or "en").lower()
+
+    if language == "en":
+        return {"translated_query": query}
+
+    translator_url = os.environ.get("TRANSLATOR_URL", "http://localhost:8080")
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(
+            f"{translator_url}/translate",
+            json={"text": query, "source_lang": language, "target_lang": "en"},
+        )
+        resp.raise_for_status()
+        translated = resp.json()["translated_text"]
+
+    return {"translated_query": translated}
+
+
+async def translate_after_node(state: AgentState) -> Dict[str, Any]:
+    """Translate search results back to the user's language.
+
+    If the user's language is English, moves raw_docs to results unchanged.
+    Otherwise calls the Translator Service for each result's page_content.
+    """
+    raw_docs = state.get("raw_docs") or []
+    language = (state.get("language") or "en").lower()
+
+    if language == "en":
+        return {"results": raw_docs}
+
+    translator_url = os.environ.get("TRANSLATOR_URL", "http://localhost:8080")
+    results = []
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        for doc in raw_docs:
+            resp = await client.post(
+                f"{translator_url}/translate",
+                json={
+                    "text": doc["page_content"],
+                    "source_lang": "en",
+                    "target_lang": language,
+                },
+            )
+            resp.raise_for_status()
+            translated_content = resp.json()["translated_text"]
+            results.append({**doc, "page_content": translated_content})
+
+    return {"results": results}
 
 
 async def search_node(state: AgentState) -> Dict[str, Any]:
     """Build vector store and run similarity search."""
-    query = state.get("query") or ""
+    query = state.get("translated_query") or state.get("query") or ""
     k = state.get("k") or QUERY_TOP_K
     if not query:
         return {"raw_docs": []}
@@ -268,9 +333,9 @@ def build_agent_graph() -> Any:
         .add_node("chunk", chunk_node)
         .add_node("embed", embed_node)
         .add_node("insert_and_index", insert_and_index_node)
-        .add_node("translate_before", translate_node)
+        .add_node("translate_before", translate_before_node)
         .add_node("search", search_node)
-        .add_node("translate_after", translate_node)
+        .add_node("translate_after", translate_after_node)
         .add_edge(START, "route")
         .add_conditional_edges("route", _route_path, {"chunk": "chunk", "search": "translate_before"})
         .add_edge("chunk", "embed")

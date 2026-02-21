@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "langgraph.labels" . | nindent 4 }}
+data:
+  MILVUS_URI: {{ .Values.config.milvusUri | quote }}
+  MILVUS_HOST: {{ .Values.config.milvusHost | quote }}
+  MILVUS_PORT: {{ .Values.config.milvusPort | quote }}
+  MILVUS_COLLECTION_NAME: {{ .Values.config.milvusCollectionName | quote }}
+  LANGSMITH_TRACING: {{ .Values.config.langsmithTracing | quote }}
+  LANGSMITH_ENDPOINT: {{ .Values.config.langsmithEndpoint | quote }}
+  TRANSLATOR_URL: {{ .Values.config.translatorUrl | quote }}
