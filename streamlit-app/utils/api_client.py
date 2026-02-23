@@ -1,12 +1,23 @@
 """
 API client for backend services (AI Agent, paper indexing, etc.).
 """
-from typing import Any, TypedDict
+import os
+from typing import TypedDict
+
+import requests
+
+
+AGENT_URL = os.environ.get("AGENT_URL", "http://localhost:8001").rstrip("/")
+
+
+class Citation(TypedDict):
+    title: str
+    url: str
 
 
 class QueryResponse(TypedDict):
-    answer: str
-    papers: list[str]  # paper titles only
+    response: str
+    citations: list[Citation]
 
 
 def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
@@ -21,10 +32,17 @@ def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
     Returns:
         True if the upload request succeeded, False otherwise.
     """
-    # TODO: Implement HTTP request to backend (e.g. POST /papers/index).
-    # Example: POST multipart/form-data or JSON with base64-encoded file to the AI Agent
-    # or indexing service; handle response and errors.
-    return True
+    try:
+        r = requests.post(
+            f"{AGENT_URL}/upload",
+            files=[("files", (filename, file_bytes, "application/pdf"))],
+            data={"domain": domain},
+            timeout=120,
+        )
+        r.raise_for_status()
+        return True
+    except requests.RequestException:
+        return False
 
 
 def submit_query(query: str) -> QueryResponse:
@@ -38,18 +56,28 @@ def submit_query(query: str) -> QueryResponse:
     Returns:
         QueryResponse with "answer" (str) and "papers" (list of paper title strings).
     """
-    # TODO: Implement HTTP request to backend (e.g. POST /query to AI Agent).
-    # Send only the query in the request body (e.g. {"query": query}). Nothing else.
-    # Response: {"answer": "...", "references": [...]}; map references to "papers" format.
-    # On success return that; on failure or until implemented, return mock below.
-    return {
-        "answer": "The answer to the question is bla bla bla",
-        "papers": [
-            "Advanced Techniques in Machine Learning: A Comprehensive Survey",
-            "Neural Network Architectures for Natural Language Processing",
-            "Cybersecurity Threats in Modern Cloud Infrastructure",
-            "Zero-Day Vulnerability Detection Using Machine Learning",
-            "Distributed Systems: Challenges and Solutions",
-            "Scalable Database Architectures for Big Data Applications",
+    try:
+        r = requests.post(
+            f"{AGENT_URL}/query",
+            json={"query": query},
+            timeout=30,
+        )
+        r.raise_for_status()
+        data = r.json()
+        query_response = data.get("query_response") or {}
+        if not isinstance(query_response, dict):
+            query_response = {}
+        response = query_response.get(
+            "response") or "No matching documents found."
+        raw_citations = query_response.get("citations") or []
+        citations = [
+            {"title": (c.get("title") if isinstance(c, dict) else None) or "Unknown",
+             "url": (c.get("url") if isinstance(c, dict) else None) or "Unknown"}
+            for c in raw_citations
         ]
-    }
+        return {"response": response, "citations": citations}
+    except requests.RequestException:
+        return {
+            "response": "Unable to reach the agent. Is it running?",
+            "citations": [],
+        }

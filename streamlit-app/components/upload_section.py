@@ -32,19 +32,19 @@ def render_upload_section() -> None:
 
         if st.button("Upload", type="primary"):
             file_bytes = uploaded_file.read()
-            upload_paper(file_bytes=file_bytes,
-                         filename=uploaded_file.name, domain=domain)
-
-            paper_metadata = {
-                "filename": uploaded_file.name,
-                "domain": domain,
-                "upload_time": datetime.now(),
-                "file_bytes": file_bytes,
-            }
-            st.session_state.uploaded_papers.append(paper_metadata)
-            st.success(
-                f"Successfully uploaded '{uploaded_file.name}' in the {domain} domain!")
-            st.rerun()
+            if upload_paper(file_bytes=file_bytes, filename=uploaded_file.name, domain=domain):
+                paper_metadata = {
+                    "filename": uploaded_file.name,
+                    "domain": domain,
+                    "upload_time": datetime.now(),
+                    "file_bytes": file_bytes,
+                }
+                st.session_state.uploaded_papers.append(paper_metadata)
+                st.success(
+                    f"Successfully uploaded '{uploaded_file.name}' in the {domain} domain!")
+                st.rerun()
+            else:
+                st.error("Upload failed. Check that the agent is running and try again.")
 
     if st.session_state.uploaded_papers:
         st.divider()

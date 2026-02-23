@@ -2,13 +2,15 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-
+import pypdf
+import io
 from agent.graph import ALLOWED_DOMAINS, agent_graph
 
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Search query text")
-    language: str = Field(default="en", description="User's language code (en/es/fr/it)")
+    language: str = Field(
+        default="en", description="User's language code (en/es/fr/it)")
 
     def normalized_query(self) -> str:
         return self.query.strip()
@@ -72,7 +74,14 @@ async def upload(
 
     items = []
     for f in files:
-        content = await f.read()
+        contents = await f.read()
+        if f.filename.endswith('.pdf'):
+            pdf_file = io.BytesIO(contents)
+            reader = pypdf.PdfReader(pdf_file)
+            text_content = ""
+            for page in reader.pages:
+                text_content += page.extract_text() or ""
+            content = text_content
         items.append({
             "name": f.filename or "unnamed",
             "content": content,
@@ -102,6 +111,7 @@ async def query_endpoint(body: QueryRequest):
             detail="query is required and cannot be empty or whitespace",
         )
     out = await agent_graph.ainvoke({"query": q, "language": lang, "type": "query"})
-    results = out.get("results") or []
 
-    return {"query": q, "results": results}
+    results = out.get("query_response") or []
+
+    return {"query": q, "query_response": results}

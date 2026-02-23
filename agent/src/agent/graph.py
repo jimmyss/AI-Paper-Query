@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Literal
 import httpx
 
 from langchain_core.documents import Document
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_milvus import Milvus
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -18,6 +20,7 @@ from langgraph.runtime import Runtime
 from typing_extensions import TypedDict
 
 logger = logging.getLogger(__name__)
+
 
 class Context(TypedDict):
     """Context parameters for the agent.
@@ -65,7 +68,7 @@ graph = (
 Domain = Literal["AI", "Security", "Other"]
 
 ALLOWED_DOMAINS: tuple[str, ...] = ("AI", "Security", "Other")
-QUERY_TOP_K = 5
+QUERY_TOP_K = 2
 
 CHUNK_SIZE = 600
 CHUNK_OVERLAP = 20
@@ -85,6 +88,16 @@ class UploadItem(TypedDict):
     domain: str
 
 
+class Citation(TypedDict):
+    title: str
+    url: str
+
+
+class QueryResponse(TypedDict):
+    response: str
+    citations: List[Citation]
+
+
 class AgentState(TypedDict, total=False):
     """Unified state for upload (index) and query pipelines."""
 
@@ -97,22 +110,23 @@ class AgentState(TypedDict, total=False):
     documents: List[Dict[str, Any]]
     # query path
     query: str
-    language: str          # user's requested language, e.g. "es" (defaults to "en")
+    # user's requested language, e.g. "es" (defaults to "en")
+    language: str
     translated_query: str  # query translated to English for vector search
-    k: int
+    top_k: int
     raw_docs: List[Dict[str, Any]]
-    results: List[Dict[str, Any]]
+    query_response: QueryResponse
 
 
-def _route_path(state: AgentState) -> Literal["chunk", "search"]:
-    """After route node: go to chunk (upload) or search (query)."""
+def _route_path(state: AgentState) -> Literal["chunk", "retrieve"]:
+    """After route node: go to chunk (upload) or retrieve (query)."""
     if state.get("routed") is not None:
         return "chunk"
-    return "search"
+    return "retrieve"
 
 
 async def route_node(state: AgentState) -> Dict[str, Any]:
-    """Dispatch: normalize upload items into routed, or query into query+k."""
+    """Dispatch: normalize upload items into routed, or query into query+k and retrieve."""
     operation_type = state.get("type", "").strip().lower()
 
     # operation type checking
@@ -121,14 +135,15 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
         raise ValueError(
             f"Invalid type '{operation_type}'. Must be 'query' or 'upload'."
         )
-    
+
     if operation_type == "query":
         query = (state.get("query") or "").strip()
-        k = state.get("k")
-        if k is None or k < 1:
-            k = QUERY_TOP_K
-        k = min(k, 20)
-        return {"query": query, "k": k}
+        top_k = state.get("top_k")
+        if top_k is None or top_k < 1:
+            top_k = QUERY_TOP_K
+        top_k = min(top_k, 20)
+
+        return {"query": query, "top_k": top_k}
     # upload
     elif operation_type == "upload":
         items = state.get("items") or []
@@ -162,8 +177,7 @@ async def chunk_node(state: AgentState) -> Dict[str, Any]:
     routed = state.get("routed") or []
     chunks = []
     for doc in routed:
-        content = doc.get("content", b"")
-        text = content.decode("utf-8", errors="replace")
+        text = doc.get("content", b"")
         if not text.strip():
             continue
         doc_name = doc.get("name", "")
@@ -189,6 +203,7 @@ async def embed_node(state: AgentState) -> Dict[str, Any]:
             "metadata": {
                 "doc_name": c.get("doc_name", ""),
                 "domain": c.get("domain", "Other"),
+                "doc_url": "https://www.google.com",
                 "chunk_index": c.get("chunk_index", 0),
             },
         }
@@ -235,6 +250,67 @@ async def insert_and_index_node(state: AgentState) -> Dict[str, Any]:
     return {}
 
 
+async def identify_language_node(state: AgentState) -> Dict[str, Any]:
+    """Identify the user's query language and store it in state.language.
+
+    Uses an LLM call to classify the query as one of: en, es, fr, it.
+    Defaults to en on any error or ambiguity.
+    """
+    query = (state.get("query") or "").strip()
+    if not query:
+        return {"language": "en"}
+
+    api_key = os.environ.get(
+        "GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
+    model_name = os.environ.get("LANGUAGE_ID_MODEL", "gemini-2.5-flash")
+
+    if not api_key:
+        # Keep the pipeline working even if key is missing.
+        return {"language": "en"}
+
+    model = ChatGoogleGenerativeAI(
+        model=model_name,
+        api_key=api_key,
+        temperature=0,
+    )
+
+    try:
+        resp = await model.ainvoke(
+            [
+                (
+                    "system",
+                    "You identify the language of the user's text. "
+                    "Reply with exactly one language code from: en, es, fr, it. "
+                    "If unsure or the text is mixed, reply with en.",
+                ),
+                ("human", query),
+            ]
+        )
+        raw = (getattr(resp, "content", "") or "").strip().lower()
+    except Exception:
+        return {"language": "en"}
+
+    m = re.search(r"\b(en|es|fr|it)\b", raw)
+    if m:
+        return {"language": m.group(1)}
+
+    # Some models may return language names instead of codes.
+    name_map = {
+        "english": "en",
+        "spanish": "es",
+        "español": "es",
+        "french": "fr",
+        "français": "fr",
+        "italian": "it",
+        "italiano": "it",
+    }
+    for name, code in name_map.items():
+        if name in raw:
+            return {"language": code}
+
+    return {"language": "en"}
+
+
 async def translate_before_node(state: AgentState) -> Dict[str, Any]:
     """Translate user query to English before vector search.
 
@@ -265,37 +341,37 @@ async def translate_after_node(state: AgentState) -> Dict[str, Any]:
     If the user's language is English, moves raw_docs to results unchanged.
     Otherwise calls the Translator Service for each result's page_content.
     """
-    raw_docs = state.get("raw_docs") or []
+    query_response = state.get("query_response") or {}
     language = (state.get("language") or "en").lower()
 
     if language == "en":
-        return {"results": raw_docs}
+        return {"query_response": query_response}
 
     translator_url = os.environ.get("TRANSLATOR_URL", "http://localhost:8080")
-    results = []
     async with httpx.AsyncClient(timeout=30.0) as client:
-        for doc in raw_docs:
-            resp = await client.post(
-                f"{translator_url}/translate",
-                json={
-                    "text": doc["page_content"],
-                    "source_lang": "en",
-                    "target_lang": language,
-                },
-            )
-            resp.raise_for_status()
-            translated_content = resp.json()["translated_text"]
-            results.append({**doc, "page_content": translated_content})
+        resp = await client.post(
+            f"{translator_url}/translate",
+            json={
+                "text": query_response.get("response") or "",
+                "source_lang": "en",
+                "target_lang": language,
+            },
+        )
+        resp.raise_for_status()
+        translated_content = resp.json()["translated_text"]
+        query_response["response"] = translated_content
 
-    return {"results": results}
+    return {"query_response": query_response}
 
 
-async def search_node(state: AgentState) -> Dict[str, Any]:
+async def retrieve_node(state: AgentState) -> AgentState:
     """Build vector store and run similarity search."""
     query = state.get("translated_query") or state.get("query") or ""
-    k = state.get("k") or QUERY_TOP_K
+    top_k = state.get("top_k") or QUERY_TOP_K
+
     if not query:
         return {"raw_docs": []}
+
     embeddings = GoogleGenerativeAIEmbeddings(
         model="gemini-embedding-001",
         google_api_key=os.environ.get("GOOGLE_API_KEY")
@@ -317,32 +393,77 @@ async def search_node(state: AgentState) -> Dict[str, Any]:
     if index_params:
         kwargs["index_params"] = index_params
     vector_store = Milvus(**kwargs)
-    docs = vector_store.similarity_search(query, k=k)
+    docs = vector_store.similarity_search(query, k=top_k)
+
     raw_docs = [
         {"page_content": d.page_content, "metadata": d.metadata}
         for d in docs
     ]
+
     return {"raw_docs": raw_docs}
 
 
+async def augment_node(state: AgentState) -> AgentState:
+    """Augment the query response with additional information."""
+    raw_docs = state.get("raw_docs") or []
+    query = state.get("query") or ""
+    citations = [{"title": d["metadata"]["doc_name"],
+                  "url": d["metadata"]["doc_url"]} for d in raw_docs]
+
+    model = ChatGoogleGenerativeAI(
+        model="gemini-2.5-flash",
+        api_key=os.environ.get(
+            "GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"),
+        temperature=0,
+    )
+    resp = await model.ainvoke(
+        [
+            ("system", "You are a professional research assistant."),
+            ("human", f"""
+             ### ROLE ###
+You are a professional research assistant. Your task is to answer the user's question using ONLY the provided context.
+
+### CONTEXT ###
+{raw_docs}
+
+### INSTRUCTIONS ###
+1. Use the provided context to answer the question as accurately as possible.
+2. If the answer is not contained within the context, state: "I do not have enough information to answer this question."
+3. Do not use any outside knowledge or provide information not found in the context.
+
+### QUESTION ###
+{query}
+
+### ANSWER ###
+""")],
+    )
+    response = resp.content
+
+    return {"query_response": QueryResponse(response=response, citations=citations)}
+
+
 def build_agent_graph() -> Any:
-    """Single graph: route -> [upload: chunk->embed->insert | query: translate_before->search->translate_after] -> END."""
+    """Single graph: route -> [upload: chunk->embed->insert | query: identify_language->translate_before->search->translate_after] -> END."""
     g = (
         StateGraph(AgentState)
         .add_node("route", route_node)
         .add_node("chunk", chunk_node)
         .add_node("embed", embed_node)
         .add_node("insert_and_index", insert_and_index_node)
+        .add_node("identify_language", identify_language_node)
         .add_node("translate_before", translate_before_node)
-        .add_node("search", search_node)
+        .add_node("retrieve", retrieve_node)
+        .add_node("augment", augment_node)
         .add_node("translate_after", translate_after_node)
         .add_edge(START, "route")
-        .add_conditional_edges("route", _route_path, {"chunk": "chunk", "search": "translate_before"})
+        .add_conditional_edges("route", _route_path, {"chunk": "chunk", "retrieve": "identify_language"})
         .add_edge("chunk", "embed")
         .add_edge("embed", "insert_and_index")
         .add_edge("insert_and_index", END)
-        .add_edge("translate_before", "search")
-        .add_edge("search", "translate_after")
+        .add_edge("identify_language", "translate_before")
+        .add_edge("translate_before", "retrieve")
+        .add_edge("retrieve", "augment")
+        .add_edge("augment", "translate_after")
         .add_edge("translate_after", END)
     )
     return g.compile(name="agent")
