@@ -1,0 +1,4 @@
+volumes/
+.env
+__pycache__/
+venv/

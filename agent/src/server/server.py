@@ -4,7 +4,15 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 import pypdf
 import io
-from agent.graph import ALLOWED_DOMAINS, agent_graph
+from contextlib import asynccontextmanager
+from agent.graph import get_graph, run_agent_async, ALLOWED_DOMAINS
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Warm up the graph on startup (loads MCP tools once)
+    await get_graph()
+    yield
 
 
 class QueryRequest(BaseModel):
@@ -23,6 +31,7 @@ app = FastAPI(
     title="Research Assistant Agent",
     description="HTTP API for the research assistant: health checks and document upload for indexing.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -88,7 +97,7 @@ async def upload(
             "domain": domain,
         })
 
-    await agent_graph.ainvoke({"items": items, "type": "upload"})
+    await run_agent_async({"documents": items, "type": "upload"})
 
     return Response(status_code=201)
 
@@ -110,7 +119,7 @@ async def query_endpoint(body: QueryRequest):
             status_code=400,
             detail="query is required and cannot be empty or whitespace",
         )
-    out = await agent_graph.ainvoke({"query": q, "language": lang, "type": "query"})
+    out = await run_agent_async({"query": q, "language": lang, "type": "query"})
 
     results = out.get("query_response") or []
 
