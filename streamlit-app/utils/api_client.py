@@ -1,6 +1,7 @@
 """
 API client for backend services (AI Agent, paper indexing, etc.).
 """
+import json
 import os
 from typing import TypedDict
 
@@ -20,9 +21,41 @@ class QueryResponse(TypedDict):
     citations: list[Citation]
 
 
+def upload_papers(
+    items: list[tuple[bytes, str, str]],
+) -> bool:
+    """
+    Send multiple papers to the backend for indexing in a single request.
+
+    Args:
+        items: List of (file_bytes, filename, domain) tuples.
+
+    Returns:
+        True if the upload request succeeded, False otherwise.
+    """
+    if not items:
+        return True
+    try:
+        files = [
+            ("files", (filename, file_bytes, "application/pdf"))
+            for file_bytes, filename, _ in items
+        ]
+        domains = json.dumps([domain for _, _, domain in items])
+        r = requests.post(
+            f"{AGENT_URL}/upload",
+            files=files,
+            data={"domains": domains},
+            timeout=120,
+        )
+        r.raise_for_status()
+        return True
+    except requests.RequestException:
+        return False
+
+
 def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
     """
-    Send an uploaded paper to the backend for indexing.
+    Send a single paper to the backend for indexing.
 
     Args:
         file_bytes: Raw PDF bytes.
@@ -32,17 +65,7 @@ def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
     Returns:
         True if the upload request succeeded, False otherwise.
     """
-    try:
-        r = requests.post(
-            f"{AGENT_URL}/upload",
-            files=[("files", (filename, file_bytes, "application/pdf"))],
-            data={"domain": domain},
-            timeout=120,
-        )
-        r.raise_for_status()
-        return True
-    except requests.RequestException:
-        return False
+    return upload_papers([(file_bytes, filename, domain)])
 
 
 def submit_query(query: str) -> QueryResponse:

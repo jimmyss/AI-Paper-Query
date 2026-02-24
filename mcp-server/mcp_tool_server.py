@@ -26,7 +26,9 @@ def _get_client() -> translate.Client:
     return _client
 
 
-@mcp.tool
+@mcp.tool(
+    meta={"supported_languages": sorted(SUPPORTED_LANGUAGES)}
+)
 def translate_tool(text: str, source_lang: str, target_lang: str) -> str:
     """Translate text from source_lang to target_lang.
 

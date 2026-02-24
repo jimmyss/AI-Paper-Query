@@ -1,11 +1,15 @@
+import io
+import json
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pypdf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-import pypdf
-import io
-from contextlib import asynccontextmanager
-from agent.graph import get_graph, run_agent_async, ALLOWED_DOMAINS
+
+from agent.graph import ALLOWED_DOMAINS, get_graph, run_agent_async
 
 
 @asynccontextmanager
@@ -56,7 +60,8 @@ def health():
     "/upload",
     summary="Upload documents for indexing",
     description="Upload one or more files for indexing. Send as multipart/form-data. "
-    "Each file is chunked, embedded (Gemini), and stored in Milvus under the given domain.",
+    "Each file is chunked, embedded (Gemini), and stored in Milvus. "
+    "Requires 'domains' (JSON array) with one domain per file.",
     responses={
         201: {"description": "Files accepted and indexing started"},
         400: {"description": "Invalid domain or no files provided"},
@@ -65,41 +70,64 @@ def health():
 async def upload(
     files: list[UploadFile] = File(
         ..., description="Files to index (filename used as document name)"),
-    domain: str = Form(
+    domains: str = Form(
         ...,
-        description="Domain for all files. One of: AI, Security, Other",
+        description="JSON array of domains, one per file, e.g. [\"AI\",\"Security\"]",
     ),
 ):
-    if domain not in ALLOWED_DOMAINS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"domain must be one of: {', '.join(ALLOWED_DOMAINS)}",
-        )
     if not files:
         raise HTTPException(
             status_code=400,
             detail="At least one file is required",
         )
 
+    try:
+        domain_list = json.loads(domains)
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="domains must be a valid JSON array of strings",
+        )
+    if not isinstance(domain_list, list) or len(domain_list) != len(files):
+        raise HTTPException(
+            status_code=400,
+            detail=f"domains must be an array with {len(files)} elements (one per file)",
+        )
+    for d in domain_list:
+        if d not in ALLOWED_DOMAINS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Each domain must be one of: {', '.join(ALLOWED_DOMAINS)}",
+            )
+
     items = []
-    for f in files:
+    uploaded: list[dict[str, str]] = []
+    for f, dom in zip(files, domain_list):
         contents = await f.read()
-        if f.filename.endswith('.pdf'):
+        if f.filename and f.filename.endswith(".pdf"):
             pdf_file = io.BytesIO(contents)
             reader = pypdf.PdfReader(pdf_file)
             text_content = ""
             for page in reader.pages:
                 text_content += page.extract_text() or ""
             content = text_content
+        else:
+            content = contents.decode("utf-8", errors="replace")
+        filename = f.filename or "unnamed"
         items.append({
-            "name": f.filename or "unnamed",
+            "name": filename,
             "content": content,
-            "domain": domain,
+            "domain": dom,
         })
+        uploaded.append({"file": filename, "domain": dom})
 
-    await run_agent_async({"documents": items, "type": "upload"})
+    out = await run_agent_async({"documents": items, "type": "upload"})
 
-    return Response(status_code=201)
+    response_body: dict[str, Any] = {"uploaded": uploaded}
+    if (index_time := out.get("index_time_s")) is not None:
+        response_body["index_time_s"] = round(index_time, 3)
+
+    return JSONResponse(status_code=201, content=response_body)
 
 
 @app.post(

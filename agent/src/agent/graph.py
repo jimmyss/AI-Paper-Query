@@ -79,7 +79,7 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
             if not domain or domain not in ALLOWED_DOMAINS:
                 raise ValueError(f"Invalid domain: {domain}")
 
-            return {"documents": documents}
+        return {"documents": documents}
 
     raise ValueError(f"Invalid operation type: {operation_type}")
 
@@ -98,8 +98,28 @@ async def build_agent_graph() -> Any:
     )
 
     tools = await client.get_tools()
+
+    # Derive supported languages from MCP tool metadata, falling back to static defaults.
+    supported_languages: List[str] = list(ALLOWED_LANGUAGES)
+    for t in tools:
+        name = (getattr(t, "name", "") or "").lower()
+        if "translate" not in name:
+            continue
+        meta: Dict[str, Any] = getattr(t, "metadata", {}) or {}
+        langs = meta.get("supported_languages") or meta.get("supportedLanguages") or []
+        if isinstance(langs, (list, tuple, set)):
+            norm = sorted(
+                {
+                    str(code).lower().strip()
+                    for code in langs
+                    if str(code).strip()
+                }
+            )
+            if norm:
+                supported_languages = norm
+        break
     index_subgraph = build_index_subgraph()
-    retrieve_subgraph = build_retrieve_subgraph(tools)
+    retrieve_subgraph = build_retrieve_subgraph(tools, supported_languages)
 
     g = (
         StateGraph(AgentState)

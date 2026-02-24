@@ -4,12 +4,14 @@ Paper upload component with domain selection.
 import streamlit as st
 from datetime import datetime
 
-from utils.api_client import upload_paper
+from utils.api_client import upload_papers
+
+DOMAIN_OPTIONS = ["AI", "Security", "Other"]
 
 
 def render_upload_section() -> None:
     """
-    Render the paper upload section with file uploader and domain selection.
+    Render the paper upload section with multi-file uploader and per-file domain selection.
     Stores uploaded papers in session state.
     """
     st.header("Upload Papers")
@@ -17,34 +19,50 @@ def render_upload_section() -> None:
     if "uploaded_papers" not in st.session_state:
         st.session_state.uploaded_papers = []
 
-    uploaded_file = st.file_uploader(
-        "Choose the paper",
+    uploaded_files = st.file_uploader(
+        "Choose one or more papers",
         type=["pdf"],
-        key=f"paper_upload_{len(st.session_state.uploaded_papers)}",
+        accept_multiple_files=True,
+        key="paper_upload",
     )
 
-    if uploaded_file is not None:
-        domain = st.selectbox(
-            "Choose the research domain",
-            options=["AI", "Security", "Other"],
-            index=0,
-        )
+    if uploaded_files:
+        st.subheader("Set domain for each file")
+        header_col1, header_col2 = st.columns([2, 1])
+        with header_col1:
+            st.caption("**File**")
+        with header_col2:
+            st.caption("**Domain**")
+        file_domains: list[tuple[str, bytes, str]] = []
+        for idx, f in enumerate(uploaded_files):
+            col1, col2 = st.columns([2, 1])
+            with col1:
+                st.text(f.name)
+            with col2:
+                domain = st.selectbox(
+                    "Domain",
+                    options=DOMAIN_OPTIONS,
+                    index=0,
+                    key=f"domain_{f.name}_{idx}",
+                    label_visibility="collapsed",
+                )
+            file_domains.append((f.name, f.read(), domain))
 
-        if st.button("Upload", type="primary"):
-            file_bytes = uploaded_file.read()
-            if upload_paper(file_bytes=file_bytes, filename=uploaded_file.name, domain=domain):
-                paper_metadata = {
-                    "filename": uploaded_file.name,
-                    "domain": domain,
-                    "upload_time": datetime.now(),
-                    "file_bytes": file_bytes,
-                }
-                st.session_state.uploaded_papers.append(paper_metadata)
-                st.success(
-                    f"Successfully uploaded '{uploaded_file.name}' in the {domain} domain!")
+        if st.button("Upload all", type="primary"):
+            items = [(fb, fn, dom) for fn, fb, dom in file_domains]
+            if upload_papers(items):
+                for filename, file_bytes, domain in file_domains:
+                    paper_metadata = {
+                        "filename": filename,
+                        "domain": domain,
+                        "upload_time": datetime.now(),
+                        "file_bytes": file_bytes,
+                    }
+                    st.session_state.uploaded_papers.append(paper_metadata)
+                st.success(f"Successfully uploaded {len(file_domains)} paper(s).")
                 st.rerun()
             else:
-                st.error("Upload failed. Check that the agent is running and try again.")
+                st.error("Upload failed. Check that the agent is running.")
 
     if st.session_state.uploaded_papers:
         st.divider()
