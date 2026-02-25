@@ -16,6 +16,7 @@ from agent.retrieve import build_retrieve_subgraph
 from agent.types import QueryResponse, UploadItem, ALLOWED_DOMAINS
 from agent.types import Language, ALLOWED_LANGUAGES
 from agent.types import Type
+from agent.types import IndexAlgo
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,9 @@ class AgentState(TypedDict, total=False):
 
     # query path
     query: str
+
+    # index algorithm: HNSW or IVF_PQ (used for upload and query)
+    index_algo: IndexAlgo
 
     # user's requested language, e.g. "es" (defaults to "en")
     language: Language
@@ -68,8 +72,8 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
         query = state.get("query")
         if not query:
             raise ValueError("Query is required")
-
-        return {"query": query}
+        index_algo = state.get("index_algo") or "HNSW"
+        return {"query": query, "index_algo": index_algo}
 
     # upload
     elif operation_type == "upload":
@@ -85,7 +89,8 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
             if not url or not (isinstance(url, str) and url.strip()):
                 raise ValueError("Each document must have a non-empty url")
 
-        return {"documents": documents}
+        index_algo = state.get("index_algo") or "HNSW"
+        return {"documents": documents, "index_algo": index_algo}
 
     raise ValueError(f"Invalid operation type: {operation_type}")
 
@@ -112,7 +117,8 @@ async def build_agent_graph() -> Any:
         if "translate" not in name:
             continue
         meta: Dict[str, Any] = getattr(t, "metadata", {}) or {}
-        langs = meta.get("supported_languages") or meta.get("supportedLanguages") or []
+        langs = meta.get("supported_languages") or meta.get(
+            "supportedLanguages") or []
         if isinstance(langs, (list, tuple, set)):
             norm = sorted(
                 {

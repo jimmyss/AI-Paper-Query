@@ -65,7 +65,8 @@ def render_upload_section() -> None:
             st.warning("Please enter a URL for every file.")
         if st.button("Upload all", type="primary", disabled=not all_urls_filled):
             items = [(fb, fn, dom, url) for fn, fb, dom, url in file_domains]
-            result = upload_papers(items)
+            index_algo = st.session_state.get("index_algo", "HNSW")
+            result = upload_papers(items, index_algo=index_algo)
             if result.get("ok"):
                 for filename, file_bytes, domain, url in file_domains:
                     paper_metadata = {

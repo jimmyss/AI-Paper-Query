@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from functools import lru_cache
 from typing import Any, Dict, List, Literal
@@ -9,20 +10,24 @@ from typing import Any, Dict, List, Literal
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from langchain_milvus import Milvus
 from langgraph.graph import START, END, StateGraph, add_messages
 from langgraph.prebuilt import ToolNode
 from typing_extensions import TypedDict, Annotated
+from pymilvus import Collection
 from pymilvus.exceptions import MilvusException
 
+from agent.rag import _collection_name, _ensure_milvus_connection
 from agent.types import QueryResponse, Language, ALLOWED_LANGUAGES
 
-TOP_K = 5
+TOP_K = 2
 MAX_REFLECTION_ITERS = 3
 
-_INDEX_PARAMS = {"index_type": "HNSW", "metric_type": "COSINE",
-                 "params": {"M": 16, "efConstruction": 200}}
-_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"ef": 64}}
+_HNSW_INDEX_PARAMS = {"index_type": "HNSW", "metric_type": "COSINE",
+                      "params": {"M": 16, "efConstruction": 200}}
+_HNSW_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"ef": 64}}
+_IVF_PQ_INDEX_PARAMS = {"index_type": "IVF_PQ", "metric_type": "COSINE",
+                        "params": {"nlist": 256, "m": 8, "nbits": 8}}
+_IVF_PQ_SEARCH_PARAMS = {"metric_type": "COSINE", "params": {"nprobe": 32}}
 
 
 @lru_cache(maxsize=1)
@@ -44,27 +49,19 @@ def _get_chat_model() -> ChatGoogleGenerativeAI:
     )
 
 
-@lru_cache(maxsize=1)
-def _get_vector_store() -> Milvus:
-    return Milvus(
-        embedding_function=_get_embeddings_model(),
-        collection_name=os.environ.get(
-            "MILVUS_COLLECTION_NAME", "research_docs"),
-        connection_args={
-            "host": os.environ.get("MILVUS_HOST"),
-            "port": os.environ.get("MILVUS_PORT"),
-        },
-        drop_old=False,
-        vector_field="embedding",
-        index_params=_INDEX_PARAMS,
-        search_params=_SEARCH_PARAMS,
-    )
+def _index_and_search_params(index_algo: str) -> tuple[dict, dict]:
+    """Return (index_params, search_params) for the given algorithm."""
+    algo = (index_algo or "HNSW").strip().upper()
+    if algo == "IVF_PQ":
+        return _IVF_PQ_INDEX_PARAMS, _IVF_PQ_SEARCH_PARAMS
+    return _HNSW_INDEX_PARAMS, _HNSW_SEARCH_PARAMS
 
 
 class RetrieveState(TypedDict, total=False):
     """State for retrieve subgraph. Shares keys with AgentState."""
     messages: Annotated[list, add_messages]
     query: str
+    index_algo: str
     language: Language
     languages: List[str]
     translated_query: str
@@ -73,6 +70,8 @@ class RetrieveState(TypedDict, total=False):
     tools: List[Dict[str, Any]]
     top_k: int
     reflection_attempts: int
+    fact_check_verdict: str
+    fact_check_reason: str
 
 
 async def translate_node(state: RetrieveState) -> Dict[str, Any]:
@@ -171,24 +170,53 @@ async def after_tools_node(state: RetrieveState) -> Dict[str, Any]:
 
 
 async def retrieve_node(state: RetrieveState) -> Dict[str, Any]:
-    """Build vector store and run similarity search."""
+    """Run similarity search directly against Milvus via pymilvus."""
     query = state.get("translated_query") or state.get("query") or ""
     if not query:
         return {"raw_docs": []}
 
     k = state.get("top_k") or TOP_K
+    index_algo = (state.get("index_algo") or "HNSW").strip().upper()
+    collection_name = _collection_name(index_algo)
 
     try:
-        docs = _get_vector_store().similarity_search(query, k=k)
+        # Ensure Milvus connection and open collection
+        _ensure_milvus_connection()
+        collection = Collection(collection_name)
+
+        # Embed query to a single vector
+        embedding_model = _get_embeddings_model()
+        query_embedding = embedding_model.embed_query(query)
+
+        # Choose search params for the current index algorithm
+        _, search_params = _index_and_search_params(index_algo)
+
+        results = collection.search(
+            data=[query_embedding],
+            anns_field="embedding",
+            param=search_params,
+            limit=k,
+            output_fields=["text", "doc_name",
+                           "doc_url", "domain", "chunk_index"],
+        )
     except MilvusException as e:
         # Surface a clear log and return empty results instead of crashing the graph.
         print(f"[ERROR] Milvus similarity_search failed: {e}")
         return {"raw_docs": []}
 
-    raw_docs = [
-        {"page_content": d.page_content, "metadata": d.metadata}
-        for d in docs
-    ]
+    hits = results[0] if results else []
+    raw_docs: list[dict[str, Any]] = []
+    for hit in hits:
+        entity = hit.entity
+        text = entity.get("text") or ""
+        metadata = {
+            "doc_name": entity.get("doc_name"),
+            "doc_url": entity.get("doc_url"),
+            "domain": entity.get("domain"),
+            "chunk_index": entity.get("chunk_index"),
+        }
+        raw_docs.append({"page_content": text, "metadata": metadata})
+
     return {"raw_docs": raw_docs}
 
 
@@ -196,13 +224,10 @@ async def augment_node(state: RetrieveState) -> Dict[str, Any]:
     """Augment the query response with LLM-generated answer from context."""
     raw_docs = state.get("raw_docs") or []
     query = state.get("translated_query") or state.get("query") or ""
-    seen: set[tuple[str, str]] = set()
     citations: list[dict[str, str]] = []
     for d in raw_docs:
-        key = (d["metadata"]["doc_name"], d["metadata"]["doc_url"])
-        if key not in seen:
-            seen.add(key)
-            citations.append({"title": d["metadata"]["doc_name"], "url": d["metadata"]["doc_url"]})
+        citations.append(
+            {"title": d["metadata"]["doc_name"], "url": d["metadata"]["doc_url"]})
 
     resp = await _get_chat_model().ainvoke(
         [
@@ -246,49 +271,146 @@ You are a professional research assistant. Your task is to answer the user's que
 
 
 async def reflection_node(state: RetrieveState) -> Dict[str, Any]:
-    """Reflect on the LLM answer and decide whether to re-retrieve with higher top_k.
+    """Fact-check the LLM answer against retrieved context using an LLM critic.
 
-    Heuristic:
-    - If the assistant explicitly says it does not have enough information OR
-      there were no retrieved documents, and we have remaining reflection
-      attempts, then bump top_k and signal a retry.
-    - Otherwise, keep the answer and proceed to translation.
+    Behaviour:
+    - Always call a secondary LLM to judge whether the answer is supported
+      by the retrieved context only (even if the context is empty).
+    - If the critic says the answer is not supported and we still have retries
+      left (up to MAX_REFLECTION_ITERS), signal a retry with the same top_k.
+    - If we are out of retries and the answer is not supported, replace the
+      answer with an explicit "not enough information" message.
     """
     query_response = state.get("query_response") or {}
-    response_text = (query_response.get("response") or "").lower().strip()
+    response_text = (query_response.get("response") or "").strip()
     raw_docs = state.get("raw_docs") or []
     attempts = state.get("reflection_attempts") or 0
-    current_k = state.get("top_k") or TOP_K
+    query = (state.get("translated_query") or state.get("query") or "").strip()
 
-    # Simple heuristic on the answer content.
-    no_info_phrase = "i do not have enough information to answer this question."
-    needs_retry = (not raw_docs) or (no_info_phrase in response_text)
+    # Build a compact representation of the retrieved context for the critic.
+    context_snippets: list[str] = []
+    for i, d in enumerate(raw_docs, start=1):
+        meta = d.get("metadata") or {}
+        title = meta.get("doc_name") or ""
+        url = meta.get("doc_url") or ""
+        snippet = d.get("page_content") or ""
+        context_snippets.append(
+            f"[{i}] Title: {title}\nURL: {url}\nSnippet: {snippet}"
+        )
+    context_block = "\n\n".join(context_snippets)
+
+    critic_prompt = (
+        "### ROLE ###\n"
+        "You are a fact-checking assistant for a retrieval-augmented QA system.\n"
+        "\n"
+        "### INPUTS ###\n"
+        "You will be given:\n"
+        "1) The user's question.\n"
+        "2) The assistant's draft answer.\n"
+        "3) A set of context snippets retrieved from documents.\n"
+        "\n"
+        "### TASK ###\n"
+        "Decide whether the draft answer is fully supported by the context snippets.\n"
+        "\n"
+        "### RULES ###\n"
+        "- Use ONLY the provided context snippets as evidence.\n"
+        "- If any part of the answer relies on information that is not clearly present in the context, treat it as NOT SUPPORTED.\n"
+        "- If the answer contradicts the context, treat it as NOT SUPPORTED.\n"
+        "- If the answer is mostly guesswork or speculation, treat it as NOT SUPPORTED.\n"
+        "- If the answer is well-grounded in the context, treat it as SUPPORTED.\n"
+        "\n"
+        "### OUTPUT FORMAT (STRICT JSON) ###\n"
+        'Respond with a single JSON object of the form:\n'
+        '  {\"verdict\": \"supported\" | \"not_supported\", \"reason\": \"<short explanation>\"}\n',
+        "- Do not include any surrounding text, markdown, or commentary.\n"
+    )
+
+    # Call the LLM critic to fact-check the answer.
+    try:
+        critic_resp = await _get_chat_model().ainvoke(
+            [
+                ("system", critic_prompt),
+                (
+                    "human",
+                    f"Question:\n{query}\n\nDraft Answer:\n{response_text}\n\nContext Snippets:\n{context_block}",
+                ),
+            ]
+        )
+        content = critic_resp.content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text = part.get("text") or ""
+                    if text:
+                        parts.append(str(text))
+                elif part:
+                    parts.append(str(part))
+            text_output = "\n".join(parts) if parts else ""
+        else:
+            text_output = str(content) if content is not None else ""
+
+        try:
+            data = json.loads(text_output)
+            verdict_raw = str(data.get("verdict", "")).strip()
+            reason = str(data.get("reason", "")).strip()
+        except json.JSONDecodeError:
+            verdict_raw = text_output
+            reason = ""
+
+        verdict_norm = verdict_raw.lower().replace("-", "_")
+    except Exception:
+        # If the critic fails, fall back to treating the answer as supported to
+        # avoid infinite loops or hard failures.
+        verdict_norm = "supported"
+        reason = ""
+
+    if verdict_norm not in {"supported", "not_supported"}:
+        verdict_norm = "supported"
+
+    needs_retry = verdict_norm == "not_supported"
 
     if needs_retry and attempts < MAX_REFLECTION_ITERS - 1:
-        # Increase k linearly with the number of attempts (e.g. 5, 10, 15).
-        next_attempts = attempts + 1
-        next_k = TOP_K * (next_attempts + 1)
         return {
-            "reflection_attempts": next_attempts,
-            "top_k": next_k,
+            "reflection_attempts": attempts + 1,
+            "fact_check_verdict": verdict_norm,
+            "fact_check_reason": reason,
         }
 
     # Either the answer looks good enough or we exhausted retries.
+    # If we are out of retries and the critic says the answer is not supported,
+    # replace the answer with an explicit "not enough information" message.
+    if needs_retry and attempts >= MAX_REFLECTION_ITERS - 1:
+        fallback_text = "I do not have enough information to answer this question."
+        return {
+            "reflection_attempts": attempts,
+            "fact_check_verdict": verdict_norm,
+            "fact_check_reason": reason,
+            "query_response": {
+                **query_response,
+                "response": fallback_text,
+            },
+        }
+
     return {
         "reflection_attempts": attempts,
-        "top_k": current_k,
+        "fact_check_verdict": verdict_norm,
+        "fact_check_reason": reason,
     }
 
 
 def _reflection_condition(state: RetrieveState) -> Literal["retry", "ok"]:
     """Route back to retrieve if reflection suggests retrying, else to translate_after."""
-    query_response = state.get("query_response") or {}
-    response_text = (query_response.get("response") or "").lower().strip()
-    raw_docs = state.get("raw_docs") or []
     attempts = state.get("reflection_attempts") or 0
+    verdict = (state.get("fact_check_verdict")
+               or "").strip().lower().replace("-", "_")
 
-    no_info_phrase = "i do not have enough information to answer this question."
-    needs_retry = (not raw_docs) or (no_info_phrase in response_text)
+    # Primary signal: LLM-based fact-check verdict.
+    if verdict in {"supported", "not_supported"}:
+        needs_retry = verdict == "not_supported"
+    else:
+        # Fallback heuristic if verdict is missing: do not retry.
+        needs_retry = False
 
     if needs_retry and attempts < MAX_REFLECTION_ITERS - 1:
         return "retry"
