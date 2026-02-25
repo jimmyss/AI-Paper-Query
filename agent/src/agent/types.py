@@ -16,6 +16,11 @@ Type = Literal["upload", "query"]
 ALLOWED_TYPES: tuple[Type, ...] = ("upload", "query")
 
 
+IndexAlgo = Literal["HNSW", "IVF_PQ"]
+
+ALLOWED_INDEX_ALGOS: tuple[IndexAlgo, ...] = ("HNSW", "IVF_PQ")
+
+
 class Citation(TypedDict):
     title: str
     url: str

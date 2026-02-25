@@ -53,6 +53,16 @@ def _ensure_milvus_connection() -> None:
         )
 
 
+COLLECTION_BASE = "research_docs"
+
+
+def _collection_name(index_algo: str) -> str:
+    """Table name: research_docs + '_' + algo name (lowercase)."""
+    algo = (index_algo or "HNSW").strip().upper()
+    suffix = "hnsw" if algo == "HNSW" else "ivf_pq"
+    return f"{COLLECTION_BASE}_{suffix}"
+
+
 class IndexingState(TypedDict, total=False):
     """State for indexing subgraph. Shares documents/chunks with AgentState."""
     documents: List[Any]
@@ -60,6 +70,7 @@ class IndexingState(TypedDict, total=False):
     embeddings: List[List[float]]
     collection: Collection
     index_time_s: float
+    index_algo: str
 
 
 def _create_collection_schema() -> CollectionSchema:
@@ -118,7 +129,8 @@ async def insert_node(state: IndexingState) -> Dict[str, Any]:
 
     _ensure_milvus_connection()
 
-    collection_name = os.environ.get("MILVUS_COLLECTION_NAME", "research_docs")
+    index_algo = state.get("index_algo") or "HNSW"
+    collection_name = _collection_name(index_algo)
 
     if not utility.has_collection(collection_name):
         collection = Collection(
@@ -144,15 +156,27 @@ async def insert_node(state: IndexingState) -> Dict[str, Any]:
     return {"collection": collection}
 
 
-async def index_node(state: IndexingState) -> Dict[str, Any]:
-    """Index the collection."""
-    collection = state.get("collection") or []
-
-    index_params = {
+def _index_params_for_algo(index_algo: str) -> dict:
+    """Index params for HNSW or IVF_PQ."""
+    algo = (index_algo or "HNSW").strip().upper()
+    if algo == "IVF_PQ":
+        return {
+            "index_type": "IVF_PQ",
+            "metric_type": "COSINE",
+            "params": {"nlist": 256, "m": 8, "nbits": 8},
+        }
+    return {
         "index_type": "HNSW",
         "metric_type": "COSINE",
         "params": {"M": 16, "efConstruction": 200},
     }
+
+
+async def index_node(state: IndexingState) -> Dict[str, Any]:
+    """Index the collection."""
+    collection = state.get("collection") or []
+    index_algo = state.get("index_algo") or "HNSW"
+    index_params = _index_params_for_algo(index_algo)
 
     t0 = time.perf_counter()
     existing_indexes = collection.indexes
@@ -162,8 +186,7 @@ async def index_node(state: IndexingState) -> Dict[str, Any]:
     if not already_indexed:
         collection.create_index(field_name="embedding",
                                 index_params=index_params)
-        collection_name = os.environ.get(
-            "MILVUS_COLLECTION_NAME", "research_docs")
+        collection_name = _collection_name(index_algo)
         utility.wait_for_index_building_complete(collection_name)
 
     index_time_s = time.perf_counter() - t0

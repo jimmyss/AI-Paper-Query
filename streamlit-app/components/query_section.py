@@ -1,19 +1,12 @@
 """
-Query input component with language information.
+Query input component for asking questions.
 """
 import streamlit as st
-
-LANGUAGE_OPTIONS = {
-    "English": "en",
-    "Spanish": "es",
-    "French": "fr",
-    "Italian": "it",
-}
 
 
 def render_query_section() -> None:
     """
-    Render the query input section with language information.
+    Render the query input section.
     """
     st.header("Ask a Question")
 
@@ -21,21 +14,12 @@ def render_query_section() -> None:
     if "current_query" not in st.session_state:
         st.session_state.current_query = ""
 
-    if "query_language" not in st.session_state:
-        st.session_state.query_language = "en"
-
     # Query input area
     query = st.text_area(
         "Enter your query",
         placeholder="Type your question here...",
         height=100,
         help="You can ask questions in English, Spanish, French, or Italian."
-    )
-
-    # Language selector
-    selected_label = st.selectbox(
-        "Language",
-        options=list(LANGUAGE_OPTIONS.keys()),
     )
 
     # Submit button
@@ -46,7 +30,6 @@ def render_query_section() -> None:
     # Handle query submission
     if submit_button and query.strip():
         st.session_state.current_query = query.strip()
-        st.session_state.query_language = LANGUAGE_OPTIONS[selected_label]
         st.session_state.query_submitted = True
         st.session_state.query_result = None
         st.rerun()

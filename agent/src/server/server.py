@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agent.graph import ALLOWED_DOMAINS, get_graph, run_agent_async
+from agent.types import ALLOWED_INDEX_ALGOS
 
 
 @asynccontextmanager
@@ -23,12 +24,17 @@ class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, description="Search query text")
     language: str = Field(
         default="en", description="User's language code (en/es/fr/it)")
+    index_algo: str = Field(
+        default="HNSW", description="Index algorithm: HNSW or IVF_PQ")
 
     def normalized_query(self) -> str:
         return self.query.strip()
 
     def normalized_language(self) -> str:
         return self.language.lower().strip()
+
+    def normalized_index_algo(self) -> str:
+        return (self.index_algo or "HNSW").strip().upper()
 
 
 app = FastAPI(
@@ -78,6 +84,10 @@ async def upload(
         ...,
         description="JSON array of URLs, one per file, e.g. [\"https://example.com/paper1\"]",
     ),
+    index_algo: str = Form(
+        default="HNSW",
+        description="Index algorithm: HNSW or IVF_PQ",
+    ),
 ):
     if not files:
         raise HTTPException(
@@ -124,6 +134,13 @@ async def upload(
             )
     url_list = [u.strip() for u in url_list]
 
+    algo = (index_algo or "HNSW").strip().upper()
+    if algo not in ALLOWED_INDEX_ALGOS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"index_algo must be one of: {', '.join(ALLOWED_INDEX_ALGOS)}",
+        )
+
     items = []
     uploaded: list[dict[str, str]] = []
     for f, dom, url in zip(files, domain_list, url_list):
@@ -146,7 +163,11 @@ async def upload(
         })
         uploaded.append({"file": filename, "domain": dom, "url": url})
 
-    out = await run_agent_async({"documents": items, "type": "upload"})
+    out = await run_agent_async({
+        "documents": items,
+        "type": "upload",
+        "index_algo": algo,
+    })
 
     response_body: dict[str, Any] = {"uploaded": uploaded}
     if (index_time := out.get("index_time_s")) is not None:
@@ -167,12 +188,23 @@ async def upload(
 async def query_endpoint(body: QueryRequest):
     q = body.normalized_query()
     lang = body.normalized_language()
+    algo = body.normalized_index_algo()
     if not q:
         raise HTTPException(
             status_code=400,
             detail="query is required and cannot be empty or whitespace",
         )
-    out = await run_agent_async({"query": q, "language": lang, "type": "query"})
+    if algo not in ALLOWED_INDEX_ALGOS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"index_algo must be one of: {', '.join(ALLOWED_INDEX_ALGOS)}",
+        )
+    out = await run_agent_async({
+        "query": q,
+        "language": lang,
+        "type": "query",
+        "index_algo": algo,
+    })
 
     results = out.get("query_response") or []
 

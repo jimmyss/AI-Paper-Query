@@ -435,7 +435,7 @@ helm upgrade milvus milvus/milvus \
   --reuse-values
 ```
 
-If DiskANN remains unavailable on the cluster, substitute **IVF_FLAT** as the third algorithm and note the substitution in the README.
+If DiskANN remains unavailable on the cluster, substitute **IVF_PQ** as the third algorithm and note the substitution in the README.
 
 ---
 

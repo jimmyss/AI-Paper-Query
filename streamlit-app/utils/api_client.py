@@ -26,14 +26,19 @@ class UploadResult(TypedDict, total=False):
     index_time_s: float
 
 
+INDEX_ALGO_OPTIONS = ("HNSW", "IVF_PQ")
+
+
 def upload_papers(
     items: list[tuple[bytes, str, str, str]],
+    index_algo: str = "HNSW",
 ) -> UploadResult:
     """
     Send multiple papers to the backend for indexing in a single request.
 
     Args:
         items: List of (file_bytes, filename, domain, url) tuples.
+        index_algo: Index algorithm: HNSW or IVF_PQ (default HNSW).
 
     Returns:
         UploadResult with ok=True and optional index_time_s on success,
@@ -41,6 +46,9 @@ def upload_papers(
     """
     if not items:
         return {"ok": True}
+    algo = (index_algo or "HNSW").strip().upper()
+    if algo not in INDEX_ALGO_OPTIONS:
+        algo = "HNSW"
     try:
         files = [
             ("files", (filename, file_bytes, "application/pdf"))
@@ -51,7 +59,7 @@ def upload_papers(
         r = requests.post(
             f"{AGENT_URL}/upload",
             files=files,
-            data={"domains": domains, "urls": urls},
+            data={"domains": domains, "urls": urls, "index_algo": algo},
             timeout=120,
         )
         r.raise_for_status()
@@ -64,7 +72,13 @@ def upload_papers(
         return {"ok": False}
 
 
-def upload_paper(file_bytes: bytes, filename: str, domain: str, url: str) -> UploadResult:
+def upload_paper(
+    file_bytes: bytes,
+    filename: str,
+    domain: str,
+    url: str,
+    index_algo: str = "HNSW",
+) -> UploadResult:
     """
     Send a single paper to the backend for indexing.
 
@@ -77,24 +91,27 @@ def upload_paper(file_bytes: bytes, filename: str, domain: str, url: str) -> Upl
     Returns:
         UploadResult with ok and optional index_time_s.
     """
-    return upload_papers([(file_bytes, filename, domain, url)])
+    return upload_papers([(file_bytes, filename, domain, url)], index_algo=index_algo)
 
 
-def submit_query(query: str, language: str = "en") -> QueryResponse:
+def submit_query(query: str, index_algo: str = "HNSW") -> QueryResponse:
     """
-    Send a user query to the backend and return retrieved chunks.
+    Send a user query to the backend and return the answer with paper references.
 
     Args:
         query: The user's question.
-        language: Language code for translation (en, es, fr, it).
+        index_algo: Index algorithm to query (HNSW or IVF_PQ).
 
     Returns:
-        QueryResponse with "response" (str) and "citations" (list of Citation dicts).
+        QueryResponse with "response" (str) and "citations" (list).
     """
+    algo = (index_algo or "HNSW").strip().upper()
+    if algo not in INDEX_ALGO_OPTIONS:
+        algo = "HNSW"
     try:
         r = requests.post(
             f"{AGENT_URL}/query",
-            json={"query": query},
+            json={"query": query, "index_algo": algo},
             timeout=30,
         )
         r.raise_for_status()
