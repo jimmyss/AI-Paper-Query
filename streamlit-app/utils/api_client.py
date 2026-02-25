@@ -8,7 +8,7 @@ from typing import TypedDict
 import requests
 
 
-AGENT_URL = os.environ.get("AGENT_URL", "http://localhost:8001").rstrip("/")
+BASE_URL = os.environ.get("AGENT_BASE_URL", "http://localhost:8001").rstrip("/")
 
 
 class Citation(TypedDict):
@@ -57,7 +57,7 @@ def upload_papers(
         domains = json.dumps([domain for _, _, domain, _ in items])
         urls = json.dumps([url for _, _, _, url in items])
         r = requests.post(
-            f"{AGENT_URL}/upload",
+            f"{BASE_URL}/upload",
             files=files,
             data={"domains": domains, "urls": urls, "index_algo": algo},
             timeout=120,
@@ -94,12 +94,13 @@ def upload_paper(
     return upload_papers([(file_bytes, filename, domain, url)], index_algo=index_algo)
 
 
-def submit_query(query: str, index_algo: str = "HNSW") -> QueryResponse:
+def submit_query(query: str, language: str = "en", index_algo: str = "HNSW") -> QueryResponse:
     """
     Send a user query to the backend and return the answer with paper references.
 
     Args:
         query: The user's question.
+        language: Language code for translation (en, es, fr, it).
         index_algo: Index algorithm to query (HNSW or IVF_PQ).
 
     Returns:
@@ -110,8 +111,8 @@ def submit_query(query: str, index_algo: str = "HNSW") -> QueryResponse:
         algo = "HNSW"
     try:
         r = requests.post(
-            f"{AGENT_URL}/query",
-            json={"query": query, "index_algo": algo},
+            f"{BASE_URL}/query",
+            json={"query": query, "language": language, "index_algo": algo},
             timeout=30,
         )
         r.raise_for_status()

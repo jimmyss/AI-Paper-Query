@@ -9,7 +9,7 @@
 5. [Deploy Milvus (Vector Database)](#5-deploy-milvus-vector-database)
 6. [Configure Kubernetes Secrets & ConfigMaps](#6-configure-kubernetes-secrets--configmaps)
 7. [Deploy LangGraph Agent (Backend)](#7-deploy-langgraph-agent-backend)
-8. [Deploy Translator Service](#8-deploy-translator-service)
+8. [Deploy MCP Server (Translator)](#8-deploy-mcp-server-translator)
 9. [Deploy Streamlit Frontend](#9-deploy-streamlit-frontend)
 10. [Networking & Service Discovery](#10-networking--service-discovery)
 11. [HPA Auto-Scaling](#11-hpa-auto-scaling)
@@ -33,9 +33,6 @@
 
 The following items in the codebase are stubs and **must be completed** before the system will function on GKE:
 
-- **`streamlit-app/utils/api_client.py`** — `upload_paper()` and `submit_query()` are hardcoded mocks. Implement them as real `httpx`/`requests` calls to the agent's `/upload` and `/query` endpoints.
-- **`agent/src/agent/graph.py`** — `translate_before` and `translate_after` nodes are no-ops. Implement them as `httpx` calls to the Translator Service per `docs/TRANSLATOR_SERVICE_SPEC.md` Section 8.
-- **`translator-service/`** — Create this directory with `app.py`, `translator.py`, `Dockerfile`, and `requirements.txt` per `docs/TRANSLATOR_SERVICE_SPEC.md`.
 - **`streamlit-app/`** — There is no `Dockerfile`. Create one (shown in [Section 4](#4-prepare-docker-images)).
 
 ---
@@ -135,7 +132,18 @@ docker push ${REGISTRY}/agent:latest
 docker buildx build --platform linux/amd64 -t ${REGISTRY}/agent:v1 --push .
 ```
 
-### 4.2 Streamlit Frontend
+### 4.2 MCP Server (Translator)
+
+The `Dockerfile` exists at `mcp-server/Dockerfile`. The image runs FastMCP with HTTP transport on port 9000 and exposes the `translate_tool` via the MCP protocol.
+
+```bash
+# For GKE (linux/amd64 if building on Apple Silicon):
+docker buildx build --platform linux/amd64 \
+  -t ${REGISTRY}/mcp-server:latest \
+  --push ./mcp-server/
+```
+
+### 4.3 Streamlit Frontend
 
 There is no `Dockerfile` yet. Create `streamlit-app/Dockerfile`:
 
@@ -163,7 +171,7 @@ Also update `streamlit-app/requirements.txt` to include the HTTP client:
 
 ```
 streamlit>=1.28.0
-httpx>=0.27.0
+requests>=2.32.0
 ```
 
 Build and push:
@@ -173,16 +181,6 @@ cd streamlit-app/
 
 docker build -t ${REGISTRY}/streamlit:latest .
 docker push ${REGISTRY}/streamlit:latest
-```
-
-### 4.3 Translator Service
-
-The `translator-service/` directory and its `Dockerfile` must be created first (see `docs/TRANSLATOR_SERVICE_SPEC.md` Sections 1–4). Once created, build and push:
-
-```bash
-docker buildx build --platform linux/amd64 \
-  -t ${REGISTRY}/translator:latest \
-  --push ./translator-service/
 ```
 
 ### 4.4 Milvus
@@ -287,15 +285,16 @@ metadata:
   name: agent-config
   namespace: research-assistant
 data:
-  MILVUS_URI: "http://milvus.research-assistant.svc.cluster.local:9091"
   MILVUS_HOST: "milvus.research-assistant.svc.cluster.local"
   MILVUS_PORT: "19530"
   MILVUS_COLLECTION_NAME: "research_docs"
   LANGSMITH_TRACING: "true"
   LANGSMITH_ENDPOINT: "https://api.smith.langchain.com"
-  TRANSLATOR_URL: "http://translator.research-assistant.svc.cluster.local:8080"
+  MCP_TOOL_URL: "http://mcp-server.research-assistant.svc.cluster.local:9000/mcp"
 EOF
 ```
+
+> `MCP_TOOL_URL` points the agent to the MCP server's translation endpoint. The agent reads this at startup when `build_agent_graph()` calls `MultiServerMCPClient.get_tools()`. **The MCP server must be running before the agent starts.**
 
 ### 6.3 Create the Streamlit ConfigMap
 
@@ -307,17 +306,17 @@ metadata:
   name: streamlit-config
   namespace: research-assistant
 data:
-  AGENT_BASE_URL: "http://agent.research-assistant.svc.cluster.local:8000"
+  AGENT_BASE_URL: "http://agent.research-assistant.svc.cluster.local:8001"
 EOF
 ```
 
-> The Streamlit `api_client.py` must read `AGENT_BASE_URL` from the environment and use it as the base URL for all API calls.
+> `streamlit-app/utils/api_client.py` reads `AGENT_BASE_URL` from the environment and uses it as the base URL for all API calls.
 
 ---
 
 ## 7. Deploy LangGraph Agent (Backend)
 
-Update the existing Helm chart at `helm/langgraph/` with the correct image and environment bindings.
+> **Important:** Deploy the MCP server (Section 8) before the agent. The agent connects to `MCP_TOOL_URL` on startup; if the MCP server is unreachable, the agent pod will fail to start.
 
 ### 7.1 Update `helm/langgraph/values.yaml`
 
@@ -331,9 +330,9 @@ image:
 
 service:
   type: ClusterIP
-  port: 8000
+  port: 8001
 
-containerPort: 8000
+containerPort: 8001
 
 envFrom:
   - configMapRef:
@@ -352,14 +351,14 @@ resources:
 livenessProbe:
   httpGet:
     path: /health
-    port: 8000
+    port: 8001
   initialDelaySeconds: 15
   periodSeconds: 20
 
 readinessProbe:
   httpGet:
     path: /health
-    port: 8000
+    port: 8001
   initialDelaySeconds: 10
   periodSeconds: 10
 ```
@@ -435,43 +434,68 @@ kubectl get pods -n research-assistant -l app.kubernetes.io/name=langgraph
 
 ---
 
-## 8. Deploy Translator Service
+## 8. Deploy MCP Server (Translator)
 
-Deploy the Translator Service using raw Kubernetes manifests (the project does not have a Helm chart for it). Create the manifest files under `k8s/translator/` as specified in `docs/TRANSLATOR_SERVICE_SPEC.md` Sections 7.2–7.3, then apply them.
+The MCP server (`mcp-server/`) is a FastMCP service that exposes `translate_tool` over the MCP HTTP protocol. The agent calls it via `MultiServerMCPClient` at startup and during every query that involves a non-English language. It uses the same `GOOGLE_API_KEY` as the agent to call the Google Cloud Translation v2 API.
 
-### 8.1 Apply the manifests
+### 8.1 Build and push the image
 
 ```bash
-kubectl apply -f k8s/translator/deployment.yaml
-kubectl apply -f k8s/translator/service.yaml
+docker buildx build --platform linux/amd64 \
+  -t ${REGISTRY}/mcp-server:latest \
+  --push ./mcp-server/
 ```
 
-### 8.2 Verify the translator is running
+Update the image reference in `k8s/mcp-server/deployment.yaml` if your registry path differs from the placeholder.
+
+### 8.2 Apply the manifests
 
 ```bash
-kubectl get pods -n research-assistant -l app=translator
-# Expected: translator-xxxx   1/1   Running
+kubectl apply -f k8s/mcp-server/deployment.yaml
+kubectl apply -f k8s/mcp-server/service.yaml
+```
 
-# Quick health check via port-forward
-kubectl port-forward svc/translator 8080:8080 -n research-assistant &
-curl http://localhost:8080/health
-# Expected: {"status":"ok"}
+The manifests create:
+- A `Deployment` running the FastMCP container (`EXPOSE 9000`) with `GOOGLE_API_KEY` injected from `agent-secrets`
+- A `ClusterIP` `Service` named `mcp-server` on port 9000 — reachable only from inside the cluster
 
-curl -X POST http://localhost:8080/translate \
+### 8.3 Verify the MCP server is running
+
+```bash
+kubectl get pods -n research-assistant -l app=mcp-server
+# Expected: mcp-server-xxxx   1/1   Running
+
+kubectl get svc mcp-server -n research-assistant
+# Expected: ClusterIP service on port 9000
+```
+
+### 8.4 Verify the MCP endpoint is reachable
+
+FastMCP with HTTP transport does not expose a `/health` HTTP endpoint, so use a TCP connectivity check from inside the cluster:
+
+```bash
+# Port-forward locally and check that the port opens
+kubectl port-forward svc/mcp-server 9000:9000 -n research-assistant &
+
+# Confirm the MCP endpoint responds (POST is the MCP handshake)
+curl -s -o /dev/null -w "%{http_code}" \
+  -X POST http://localhost:9000/mcp \
   -H "Content-Type: application/json" \
-  -d '{"text": "Hello", "source_lang": "en", "target_lang": "es"}'
-# Expected: {"translated_text":"Hola","source_lang":"en","target_lang":"es"}
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+# Expected: 200
 ```
 
-### 8.3 Note the internal service hostname
+Alternatively, test translation end-to-end by invoking the tool via a short Python script once the agent is running (see Section 12.4).
 
-Inside the cluster the translator is reachable at:
+### 8.5 Internal DNS name
+
+Inside the cluster the MCP server is reachable at:
 
 ```
-http://translator.research-assistant.svc.cluster.local:8080
+http://mcp-server.research-assistant.svc.cluster.local:9000/mcp
 ```
 
-This is already included in the `agent-config` ConfigMap as `TRANSLATOR_URL` (added in Section 6.2).
+This is already included in the `agent-config` ConfigMap as `MCP_TOOL_URL` (added in Section 6.2).
 
 ---
 
@@ -525,11 +549,7 @@ readinessProbe:
 
 Apply the same pattern as the agent deployment template above, substituting `streamlit` names.
 
-### 9.3 Fix the service type typo
-
-The existing `values.yaml` has `service.type: PortNode`. Change it to `NodePort` or `LoadBalancer` (recommended for GKE external access).
-
-### 9.4 Install the Streamlit Helm chart
+### 9.3 Install the Streamlit Helm chart
 
 ```bash
 helm install streamlit ./helm/streamlit \
@@ -550,12 +570,12 @@ Once `EXTERNAL-IP` is populated, the app is accessible at `http://<EXTERNAL-IP>/
 
 All inter-service communication uses Kubernetes DNS:
 
-| Service | DNS Name | Port |
-|---|---|---|
-| LangGraph Agent | `agent.research-assistant.svc.cluster.local` | `8000` |
-| Translator Service | `translator.research-assistant.svc.cluster.local` | `8080` |
-| Milvus | `milvus.research-assistant.svc.cluster.local` | `19530` (gRPC), `9091` (HTTP) |
-| Streamlit | External only | `80` (LoadBalancer) |
+| Service | DNS Name | Port | Protocol |
+|---|---|---|---|
+| LangGraph Agent | `agent.research-assistant.svc.cluster.local` | `8001` | HTTP |
+| MCP Server | `mcp-server.research-assistant.svc.cluster.local` | `9000` | MCP over HTTP |
+| Milvus | `milvus.research-assistant.svc.cluster.local` | `19530` (gRPC), `9091` (HTTP) | gRPC / HTTP |
+| Streamlit | External only | `80` (LoadBalancer) | HTTP |
 
 ### Communication flow in cluster
 
@@ -567,26 +587,24 @@ LoadBalancer (Streamlit :80)
     │  HTTP (ClusterIP)
     ▼
 Streamlit Pod (:8501)
-    │  HTTP (ClusterIP) → agent.research-assistant:8000
+    │  HTTP (ClusterIP) → agent.research-assistant:8001
     ▼
-Agent Pod (:8000)
-    ├── HTTP (ClusterIP) → translator.research-assistant:8080  [translate query]
+Agent Pod (:8001)
+    ├── MCP/HTTP (ClusterIP) → mcp-server.research-assistant:9000/mcp  [translate query / response]
     │       ▼
-    │   Translator Pod (:8080)
+    │   MCP Server Pod (:9000)
     │       │  HTTPS (egress) → Cloud Translation API
     │       ▼
     │   Google Cloud Translation API
     │
-    ├── gRPC (ClusterIP) → milvus.research-assistant:19530     [vector search]
-    │       ▼
-    │   Milvus Pod (:19530)
-    │
-    └── HTTP (ClusterIP) → translator.research-assistant:8080  [translate results]
+    └── gRPC (ClusterIP) → milvus.research-assistant:19530     [vector search]
+            ▼
+        Milvus Pod (:19530)
 ```
 
 ### Google Cloud Translation API access
 
-The **Translator Service** pods call the Google Cloud Translation API. GKE nodes have outbound internet access by default. `GOOGLE_API_KEY` is injected into the translator pod from `agent-secrets` (see `docs/TRANSLATOR_SERVICE_SPEC.md` Section 7.2).
+The **MCP Server** pods call the Google Cloud Translation API. GKE nodes have outbound internet access by default. `GOOGLE_API_KEY` is injected into the MCP server pod from `agent-secrets`.
 
 ---
 
@@ -643,7 +661,7 @@ Expected output:
 ```
 NAME                         READY   STATUS    RESTARTS
 agent-xxxx                   1/1     Running   0
-translator-xxxx              1/1     Running   0
+mcp-server-xxxx              1/1     Running   0
 milvus-standalone-xxxx       1/1     Running   0
 milvus-etcd-xxxx             1/1     Running   0
 milvus-minio-xxxx            1/1     Running   0
@@ -656,37 +674,44 @@ streamlit-xxxx               1/1     Running   0
 kubectl get svc -n research-assistant
 ```
 
-### 12.3 Test translator health endpoint
+### 12.3 Test MCP server connectivity
 
 ```bash
-kubectl port-forward svc/translator 8080:8080 -n research-assistant &
+kubectl port-forward svc/mcp-server 9000:9000 -n research-assistant &
 
-curl http://localhost:8080/health
-# Expected: {"status":"ok"}
-
-curl http://localhost:8080/languages
-# Expected: {"supported_languages":["en","es","fr","it"]}
+curl -s -X POST http://localhost:9000/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","method":"tools/list","id":1}'
+# Expected: JSON response listing "translate_tool"
 ```
 
 ### 12.4 Test agent health endpoint
 
 ```bash
-# Port-forward to the agent locally
-kubectl port-forward svc/agent 8000:8000 -n research-assistant &
+kubectl port-forward svc/agent 8001:8001 -n research-assistant &
 
-curl http://localhost:8000/health
+curl http://localhost:8001/health
 # Expected: {"status":"ok"}
 ```
 
 ### 12.5 Test a full query through the agent
 
 ```bash
-curl -X POST http://localhost:8000/query \
+curl -X POST http://localhost:8001/query \
   -H "Content-Type: application/json" \
-  -d '{"query": "What is retrieval augmented generation?"}'
+  -d '{"query": "What is retrieval augmented generation?", "language": "en"}'
 ```
 
-### 12.6 Test the Streamlit frontend
+### 12.6 Test a multilingual query (exercises MCP translation)
+
+```bash
+curl -X POST http://localhost:8001/query \
+  -H "Content-Type: application/json" \
+  -d '{"query": "¿Qué es el aprendizaje automático?", "language": "es"}'
+# Expected: response in Spanish with citations
+```
+
+### 12.7 Test the Streamlit frontend
 
 Get the external IP:
 
@@ -696,12 +721,14 @@ kubectl get svc streamlit -n research-assistant -o jsonpath='{.status.loadBalanc
 
 Open `http://<EXTERNAL-IP>/` in a browser.
 
-### 12.7 Test paper upload via agent
+### 12.8 Test paper upload via agent
 
 ```bash
-curl -X POST http://localhost:8000/upload \
-  -F "files[]=@/path/to/paper.pdf" \
-  -F "domain=AI"
+curl -X POST http://localhost:8001/upload \
+  -F "files=@/path/to/paper.pdf;type=application/pdf" \
+  -F 'domains=["AI"]' \
+  -F 'urls=["https://example.com/paper"]'
+# Expected: HTTP 201 with {"uploaded": [...], "index_time_s": ...}
 ```
 
 ---
@@ -728,32 +755,46 @@ kubectl logs <agent-pod> -n research-assistant
 - Check Milvus pod is `Running`: `kubectl get pods -n research-assistant -l app.kubernetes.io/name=milvus`
 - Verify Milvus service exists: `kubectl get svc milvus -n research-assistant`
 
-### Streamlit shows blank page or connection refused
+### Agent cannot connect to MCP server (fails on startup)
 
-- The `AGENT_BASE_URL` env var must be set correctly in `streamlit-config`
-- The `api_client.py` TODO stubs must be fully implemented
-- Check Streamlit logs: `kubectl logs <streamlit-pod> -n research-assistant`
-
-### Translator pod crashes or CrashLoopBackOff
+The agent calls `MultiServerMCPClient.get_tools()` during `build_agent_graph()` at startup. If the MCP server is unreachable the agent pod will enter `CrashLoopBackOff`.
 
 ```bash
-kubectl logs -l app=translator -n research-assistant --tail=50
+kubectl logs <agent-pod> -n research-assistant | grep -i mcp
 ```
 
-- Verify `GOOGLE_API_KEY` is injected: `kubectl describe pod <translator-pod> -n research-assistant`
+- Verify the MCP server pod is `Running`: `kubectl get pods -n research-assistant -l app=mcp-server`
+- Confirm the Service exists: `kubectl get svc mcp-server -n research-assistant`
+- Check `MCP_TOOL_URL` in the agent ConfigMap:
+  ```bash
+  kubectl get configmap agent-config -n research-assistant -o yaml | grep MCP_TOOL_URL
+  ```
+- Test DNS resolution from inside the agent pod:
+  ```bash
+  kubectl exec -it <agent-pod> -n research-assistant -- \
+    curl http://mcp-server.research-assistant.svc.cluster.local:9000/mcp
+  ```
+- **Deploy order**: The MCP server must be `Running` before `helm install agent` is run.
+
+### MCP server crashes or CrashLoopBackOff
+
+```bash
+kubectl logs -l app=mcp-server -n research-assistant --tail=50
+```
+
+- Verify `GOOGLE_API_KEY` is injected: `kubectl describe pod <mcp-server-pod> -n research-assistant`
 - Ensure `translate.googleapis.com` is enabled: `gcloud services list --enabled | grep translate`
 - Confirm the image was built for `linux/amd64` (required on GKE from Apple Silicon)
 
-### Agent cannot reach the translator
+### Translation returns original text (no error)
 
-- Verify the translator Service exists: `kubectl get svc translator -n research-assistant`
-- Check `TRANSLATOR_URL` is in the agent ConfigMap: `kubectl get configmap agent-config -n research-assistant -o yaml`
-- Test DNS resolution from inside the agent pod:
+- Confirm the tool returned by `/mcp` is `translate_tool` (Section 12.3)
+- Check Google Cloud Translation API quota in GCP Console
 
-```bash
-kubectl exec -it <agent-pod> -n research-assistant -- \
-  curl http://translator.research-assistant.svc.cluster.local:8080/health
-```
+### Streamlit shows blank page or connection refused
+
+- The `AGENT_BASE_URL` env var must be set correctly in `streamlit-config` (port `8001`)
+- Check Streamlit logs: `kubectl logs <streamlit-pod> -n research-assistant`
 
 ### Google Cloud Translation API errors
 
@@ -766,11 +807,11 @@ kubectl exec -it <agent-pod> -n research-assistant -- \
 # Agent logs
 kubectl logs -l app.kubernetes.io/name=langgraph -n research-assistant --tail=50
 
+# MCP server logs
+kubectl logs -l app=mcp-server -n research-assistant --tail=50
+
 # Streamlit logs
 kubectl logs -l app.kubernetes.io/name=streamlit -n research-assistant --tail=50
-
-# Translator logs
-kubectl logs -l app=translator -n research-assistant --tail=50
 
 # Milvus logs
 kubectl logs -l app.kubernetes.io/name=milvus -n research-assistant --tail=50
@@ -792,26 +833,26 @@ helm install agent ./helm/langgraph --namespace research-assistant
 [ ] 2.  GKE cluster created (research-assistant)
 [ ] 3.  Artifact Registry repository created
 [ ] 4.  streamlit-app/Dockerfile created
-[ ] 5.  streamlit-app/utils/api_client.py stubs implemented
-[ ] 6.  translator-service/ directory created (app.py, translator.py, Dockerfile, requirements.txt)
-[ ] 7.  translate_before_node and translate_after_node implemented in graph.py
-[ ] 8.  agent image built and pushed to Artifact Registry
-[ ] 9.  translator image built and pushed to Artifact Registry (linux/amd64)
-[ ] 10. streamlit image built and pushed to Artifact Registry
-[ ] 11. Milvus deployed via Helm (milvus/milvus chart, standalone, single pod)
-[ ] 12. Milvus pod Running and reachable on port 19530
-[ ] 13. Kubernetes Secret created (GOOGLE_API_KEY, LANGSMITH_API_KEY)
-[ ] 14. ConfigMaps created (agent-config with TRANSLATOR_URL, streamlit-config)
-[ ] 15. k8s/translator/deployment.yaml and service.yaml created and applied
-[ ] 16. Translator /health endpoint verified
-[ ] 17. helm/langgraph/values.yaml updated with real image + env vars
-[ ] 18. helm/streamlit/values.yaml updated with real image + LoadBalancer
-[ ] 19. Agent deployed via helm install
+[ ] 5.  agent image built and pushed to Artifact Registry (linux/amd64)
+[ ] 6.  mcp-server image built and pushed to Artifact Registry (linux/amd64)
+[ ] 7.  streamlit image built and pushed to Artifact Registry
+[ ] 8.  Milvus deployed via Helm (milvus/milvus chart, standalone, single pod)
+[ ] 9.  Milvus pod Running and reachable on port 19530
+[ ] 10. Kubernetes Secret created (GOOGLE_API_KEY, LANGSMITH_API_KEY)
+[ ] 11. agent-config ConfigMap created with MILVUS_HOST, MILVUS_PORT, MCP_TOOL_URL
+[ ] 12. streamlit-config ConfigMap created with AGENT_BASE_URL (port 8001)
+[ ] 13. k8s/mcp-server/deployment.yaml and service.yaml applied
+[ ] 14. MCP server pod Running and port 9000 reachable
+[ ] 15. MCP /mcp endpoint responds to tools/list (returns translate_tool)
+[ ] 16. helm/langgraph/values.yaml updated with real image + port 8001
+[ ] 17. Agent deployed via helm install (after MCP server is Running)
+[ ] 18. Agent /health endpoint verified (port 8001)
+[ ] 19. helm/streamlit/values.yaml updated with real image + LoadBalancer
 [ ] 20. Streamlit deployed via helm install
-[ ] 21. All pods verified Running (agent, translator, milvus-*, streamlit)
-[ ] 22. Agent /health endpoint verified
-[ ] 23. Streamlit external IP accessible in browser
-[ ] 24. End-to-end upload + query flow tested (all 4 languages)
+[ ] 21. All pods verified Running (agent, mcp-server, milvus-*, streamlit)
+[ ] 22. Streamlit external IP accessible in browser
+[ ] 23. End-to-end upload + query flow tested
+[ ] 24. Multilingual query tested (es/fr/it — exercises MCP translation)
 ```
 
 ---

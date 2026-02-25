@@ -12,3 +12,4 @@ data:
   LANGSMITH_TRACING: {{ .Values.config.langsmithTracing | quote }}
   LANGSMITH_ENDPOINT: {{ .Values.config.langsmithEndpoint | quote }}
   TRANSLATOR_URL: {{ .Values.config.translatorUrl | quote }}
+  MCP_TOOL_URL: {{ .Values.config.mcpToolUrl | quote }}

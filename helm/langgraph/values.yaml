@@ -18,9 +18,9 @@ image:
 
 service:
   type: ClusterIP
-  port: 8000
+  port: 8001
 
-containerPort: 8000
+containerPort: 8001
 
 envFrom:
   - configMapRef:
@@ -36,6 +36,7 @@ config:
   langsmithTracing: "false"
   langsmithEndpoint: "https://api.smith.langchain.com"
   translatorUrl: "http://translator.research-assistant.svc.cluster.local:8080"
+  mcpToolUrl: "http://mcp-server.research-assistant.svc.cluster.local:9000/mcp"
 
 resources:
   requests:
@@ -48,13 +49,13 @@ resources:
 livenessProbe:
   httpGet:
     path: /health
-    port: 8000
+    port: 8001
   initialDelaySeconds: 15
   periodSeconds: 20
 
 readinessProbe:
   httpGet:
     path: /health
-    port: 8000
+    port: 8001
   initialDelaySeconds: 10
   periodSeconds: 10
