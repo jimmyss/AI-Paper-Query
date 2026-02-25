@@ -15,7 +15,7 @@ from agent.rag import build_index_subgraph
 from agent.retrieve import build_retrieve_subgraph
 from agent.types import QueryResponse, UploadItem, ALLOWED_DOMAINS
 from agent.types import Language, ALLOWED_LANGUAGES
-from agent.types import Type, ALLOWED_TYPES
+from agent.types import Type
 
 logger = logging.getLogger(__name__)
 

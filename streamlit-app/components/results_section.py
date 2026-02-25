@@ -7,7 +7,7 @@ from utils.api_client import QueryResponse
 
 
 def render_results_section(response: QueryResponse | None = None) -> None:
-    """Render the results section with answer and paper titles."""
+    """Render the results section with retrieved document chunks."""
     st.header("Results")
 
     if not st.session_state.get("query_submitted", False):

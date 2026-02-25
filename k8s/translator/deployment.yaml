@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: translator
-          image: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/translator:v1
+          image: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/translator:v2
           imagePullPolicy: Always
           ports:
             - containerPort: 8080

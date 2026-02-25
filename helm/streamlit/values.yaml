@@ -8,7 +8,7 @@ ingress:
 
 image:
   repository: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/streamlit
-  tag: v1
+  tag: v2
   pullPolicy: Always
 
 service:
@@ -18,7 +18,7 @@ service:
 containerPort: 8501
 
 config:
-  agentBaseUrl: "http://agent-v1.research-assistant.svc.cluster.local:8000"
+  agentBaseUrl: "http://agent.research-assistant.svc.cluster.local:8000"
 
 resources:
   requests:

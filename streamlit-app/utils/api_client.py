@@ -80,16 +80,16 @@ def upload_paper(file_bytes: bytes, filename: str, domain: str, url: str) -> Upl
     return upload_papers([(file_bytes, filename, domain, url)])
 
 
-def submit_query(query: str) -> QueryResponse:
+def submit_query(query: str, language: str = "en") -> QueryResponse:
     """
-    Send a user query to the backend and return the answer with paper references.
-    The HTTP call sends only the query, nothing else.
+    Send a user query to the backend and return retrieved chunks.
 
     Args:
         query: The user's question.
+        language: Language code for translation (en, es, fr, it).
 
     Returns:
-        QueryResponse with "answer" (str) and "papers" (list of paper title strings).
+        QueryResponse with "response" (str) and "citations" (list of Citation dicts).
     """
     try:
         r = requests.post(

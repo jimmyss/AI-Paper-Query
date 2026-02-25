@@ -13,7 +13,7 @@ ingress:
 
 image:
   repository: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/agent
-  tag: v1
+  tag: v3
   pullPolicy: Always
 
 service:
@@ -29,11 +29,11 @@ envFrom:
       name: agent-secrets
 
 config:
-  milvusUri: "http://milvus-v1.research-assistant.svc.cluster.local:9091"
-  milvusHost: "milvus-v1.research-assistant.svc.cluster.local"
+  milvusUri: ""
+  milvusHost: "milvus.research-assistant.svc.cluster.local"
   milvusPort: "19530"
   milvusCollectionName: "research_docs"
-  langsmithTracing: "true"
+  langsmithTracing: "false"
   langsmithEndpoint: "https://api.smith.langchain.com"
   translatorUrl: "http://translator.research-assistant.svc.cluster.local:8080"
 

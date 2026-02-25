@@ -1,22 +1,10 @@
 import os
 
-from google.cloud import translate_v2 as translate
+import httpx
 
 SUPPORTED_LANGUAGES = {"en", "es", "fr", "it"}
 
-_client = None
-
-
-def _get_client() -> translate.Client:
-    global _client
-    if _client is None:
-        api_key = os.environ.get("GOOGLE_API_KEY")
-        if api_key:
-            _client = translate.Client(client_options={"api_key": api_key})
-        else:
-            # Fall back to GOOGLE_APPLICATION_CREDENTIALS service account
-            _client = translate.Client()
-    return _client
+_TRANSLATE_URL = "https://translation.googleapis.com/language/translate/v2"
 
 
 def translate_text(text: str, source_lang: str, target_lang: str) -> str:
@@ -42,6 +30,20 @@ def translate_text(text: str, source_lang: str, target_lang: str) -> str:
     if source_lang == target_lang:
         return text
 
-    client = _get_client()
-    result = client.translate(text, source_language=source_lang, target_language=target_lang)
-    return result["translatedText"]
+    api_key = os.environ.get("GOOGLE_API_KEY")
+    if not api_key:
+        raise RuntimeError("GOOGLE_API_KEY environment variable is not set")
+
+    response = httpx.post(
+        _TRANSLATE_URL,
+        params={"key": api_key},
+        json={
+            "q": text,
+            "source": source_lang,
+            "target": target_lang,
+            "format": "text",
+        },
+        timeout=10.0,
+    )
+    response.raise_for_status()
+    return response.json()["data"]["translations"][0]["translatedText"]

@@ -30,6 +30,9 @@ if "current_query" not in st.session_state:
 if "query_submitted" not in st.session_state:
     st.session_state.query_submitted = False
 
+if "query_result" not in st.session_state:
+    st.session_state.query_result = None
+
 # Main layout - single column
 # Upload section
 render_upload_section()
@@ -43,5 +46,9 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 # Results section
 if st.session_state.get("query_submitted") and st.session_state.get("current_query"):
-    response = submit_query(st.session_state.current_query)
-    render_results_section(response)
+    if st.session_state.query_result is None:
+        st.session_state.query_result = submit_query(
+            st.session_state.current_query,
+            st.session_state.get("query_language", "en"),
+        )
+    render_results_section(st.session_state.query_result)

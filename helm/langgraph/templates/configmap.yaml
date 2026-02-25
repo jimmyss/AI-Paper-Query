@@ -6,7 +6,6 @@ metadata:
   labels:
     {{- include "langgraph.labels" . | nindent 4 }}
 data:
-  MILVUS_URI: {{ .Values.config.milvusUri | quote }}
   MILVUS_HOST: {{ .Values.config.milvusHost | quote }}
   MILVUS_PORT: {{ .Values.config.milvusPort | quote }}
   MILVUS_COLLECTION_NAME: {{ .Values.config.milvusCollectionName | quote }}
