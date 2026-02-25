@@ -21,39 +21,50 @@ class QueryResponse(TypedDict):
     citations: list[Citation]
 
 
+class UploadResult(TypedDict, total=False):
+    ok: bool
+    index_time_s: float
+
+
 def upload_papers(
-    items: list[tuple[bytes, str, str]],
-) -> bool:
+    items: list[tuple[bytes, str, str, str]],
+) -> UploadResult:
     """
     Send multiple papers to the backend for indexing in a single request.
 
     Args:
-        items: List of (file_bytes, filename, domain) tuples.
+        items: List of (file_bytes, filename, domain, url) tuples.
 
     Returns:
-        True if the upload request succeeded, False otherwise.
+        UploadResult with ok=True and optional index_time_s on success,
+        or ok=False on failure.
     """
     if not items:
-        return True
+        return {"ok": True}
     try:
         files = [
             ("files", (filename, file_bytes, "application/pdf"))
-            for file_bytes, filename, _ in items
+            for file_bytes, filename, _, _ in items
         ]
-        domains = json.dumps([domain for _, _, domain in items])
+        domains = json.dumps([domain for _, _, domain, _ in items])
+        urls = json.dumps([url for _, _, _, url in items])
         r = requests.post(
             f"{AGENT_URL}/upload",
             files=files,
-            data={"domains": domains},
+            data={"domains": domains, "urls": urls},
             timeout=120,
         )
         r.raise_for_status()
-        return True
+        data = r.json()
+        result: UploadResult = {"ok": True}
+        if "index_time_s" in data:
+            result["index_time_s"] = float(data["index_time_s"])
+        return result
     except requests.RequestException:
-        return False
+        return {"ok": False}
 
 
-def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
+def upload_paper(file_bytes: bytes, filename: str, domain: str, url: str) -> UploadResult:
     """
     Send a single paper to the backend for indexing.
 
@@ -61,11 +72,12 @@ def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
         file_bytes: Raw PDF bytes.
         filename: Original filename.
         domain: Research domain (AI, Security, Other).
+        url: Source URL for the document.
 
     Returns:
-        True if the upload request succeeded, False otherwise.
+        UploadResult with ok and optional index_time_s.
     """
-    return upload_papers([(file_bytes, filename, domain)])
+    return upload_papers([(file_bytes, filename, domain, url)])
 
 
 def submit_query(query: str) -> QueryResponse:

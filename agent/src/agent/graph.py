@@ -34,6 +34,9 @@ class AgentState(TypedDict, total=False):
 
     chunks: List[Dict[str, Any]]
 
+    # upload path result (set by index subgraph)
+    index_time_s: float
+
     # query path
     query: str
 
@@ -78,6 +81,9 @@ async def route_node(state: AgentState) -> Dict[str, Any]:
             domain = document.get("domain")
             if not domain or domain not in ALLOWED_DOMAINS:
                 raise ValueError(f"Invalid domain: {domain}")
+            url = document.get("url")
+            if not url or not (isinstance(url, str) and url.strip()):
+                raise ValueError("Each document must have a non-empty url")
 
         return {"documents": documents}
 

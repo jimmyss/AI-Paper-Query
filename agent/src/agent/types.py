@@ -32,3 +32,4 @@ class UploadItem(TypedDict):
     name: str
     content: bytes
     domain: Domain
+    url: str

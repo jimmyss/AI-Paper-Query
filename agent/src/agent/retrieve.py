@@ -18,6 +18,7 @@ from pymilvus.exceptions import MilvusException
 from agent.types import QueryResponse, Language, ALLOWED_LANGUAGES
 
 TOP_K = 5
+MAX_REFLECTION_ITERS = 3
 
 _INDEX_PARAMS = {"index_type": "HNSW", "metric_type": "COSINE",
                  "params": {"M": 16, "efConstruction": 200}}
@@ -70,15 +71,8 @@ class RetrieveState(TypedDict, total=False):
     raw_docs: List[Dict[str, Any]]
     query_response: QueryResponse
     tools: List[Dict[str, Any]]
-
-
-def _make_inject_tools_node(tools_list: list, languages: List[str]) -> Any:
-    """Returns a node that injects the MCP tools list and supported languages into state."""
-
-    def inject_tools_node(state: RetrieveState) -> Dict[str, Any]:
-        return {"tools": tools_list, "languages": languages}
-
-    return inject_tools_node
+    top_k: int
+    reflection_attempts: int
 
 
 async def translate_node(state: RetrieveState) -> Dict[str, Any]:
@@ -182,8 +176,10 @@ async def retrieve_node(state: RetrieveState) -> Dict[str, Any]:
     if not query:
         return {"raw_docs": []}
 
+    k = state.get("top_k") or TOP_K
+
     try:
-        docs = _get_vector_store().similarity_search(query, k=TOP_K)
+        docs = _get_vector_store().similarity_search(query, k=k)
     except MilvusException as e:
         # Surface a clear log and return empty results instead of crashing the graph.
         print(f"[ERROR] Milvus similarity_search failed: {e}")
@@ -200,10 +196,13 @@ async def augment_node(state: RetrieveState) -> Dict[str, Any]:
     """Augment the query response with LLM-generated answer from context."""
     raw_docs = state.get("raw_docs") or []
     query = state.get("translated_query") or state.get("query") or ""
-    citations = [
-        {"title": d["metadata"]["doc_name"], "url": d["metadata"]["doc_url"]}
-        for d in raw_docs
-    ]
+    seen: set[tuple[str, str]] = set()
+    citations: list[dict[str, str]] = []
+    for d in raw_docs:
+        key = (d["metadata"]["doc_name"], d["metadata"]["doc_url"])
+        if key not in seen:
+            seen.add(key)
+            citations.append({"title": d["metadata"]["doc_name"], "url": d["metadata"]["doc_url"]})
 
     resp = await _get_chat_model().ainvoke(
         [
@@ -246,12 +245,54 @@ You are a professional research assistant. Your task is to answer the user's que
     return {"query_response": QueryResponse(response=response, citations=citations)}
 
 
-def _find_translate_tool(tools: list):
-    """Return the MCP translate tool, or None."""
-    for t in tools:
-        if "translate" in (getattr(t, "name", "") or "").lower():
-            return t
-    return None
+async def reflection_node(state: RetrieveState) -> Dict[str, Any]:
+    """Reflect on the LLM answer and decide whether to re-retrieve with higher top_k.
+
+    Heuristic:
+    - If the assistant explicitly says it does not have enough information OR
+      there were no retrieved documents, and we have remaining reflection
+      attempts, then bump top_k and signal a retry.
+    - Otherwise, keep the answer and proceed to translation.
+    """
+    query_response = state.get("query_response") or {}
+    response_text = (query_response.get("response") or "").lower().strip()
+    raw_docs = state.get("raw_docs") or []
+    attempts = state.get("reflection_attempts") or 0
+    current_k = state.get("top_k") or TOP_K
+
+    # Simple heuristic on the answer content.
+    no_info_phrase = "i do not have enough information to answer this question."
+    needs_retry = (not raw_docs) or (no_info_phrase in response_text)
+
+    if needs_retry and attempts < MAX_REFLECTION_ITERS - 1:
+        # Increase k linearly with the number of attempts (e.g. 5, 10, 15).
+        next_attempts = attempts + 1
+        next_k = TOP_K * (next_attempts + 1)
+        return {
+            "reflection_attempts": next_attempts,
+            "top_k": next_k,
+        }
+
+    # Either the answer looks good enough or we exhausted retries.
+    return {
+        "reflection_attempts": attempts,
+        "top_k": current_k,
+    }
+
+
+def _reflection_condition(state: RetrieveState) -> Literal["retry", "ok"]:
+    """Route back to retrieve if reflection suggests retrying, else to translate_after."""
+    query_response = state.get("query_response") or {}
+    response_text = (query_response.get("response") or "").lower().strip()
+    raw_docs = state.get("raw_docs") or []
+    attempts = state.get("reflection_attempts") or 0
+
+    no_info_phrase = "i do not have enough information to answer this question."
+    needs_retry = (not raw_docs) or (no_info_phrase in response_text)
+
+    if needs_retry and attempts < MAX_REFLECTION_ITERS - 1:
+        return "retry"
+    return "ok"
 
 
 async def translate_after_node(state: RetrieveState) -> Dict[str, Any]:
@@ -271,7 +312,10 @@ async def translate_after_node(state: RetrieveState) -> Dict[str, Any]:
         return {}
 
     tools = state.get("tools") or []
-    translate_tool = _find_translate_tool(tools)
+    translate_tool = next(
+        (t for t in tools if getattr(t, "name", None) == "translate_tool"),
+        None,
+    )
     if not translate_tool:
         return {}
 
@@ -303,7 +347,17 @@ def build_retrieve_subgraph(tools: list, languages: List[str]) -> Any:
     Flow: inject_tools → translate (LLM+MCP) → [tools | retrieve] → after_tools → retrieve → augment → translate_after.
     """
     tool_node = ToolNode(tools)
-    inject_tools = _make_inject_tools_node(tools, languages)
+
+    def inject_tools(state: RetrieveState) -> Dict[str, Any]:
+        # Initialise tools, supported languages, and reflection bookkeeping.
+        # If top_k / reflection_attempts are already in state (e.g. from a prior run),
+        # do not overwrite them.
+        out: Dict[str, Any] = {"tools": tools, "languages": languages}
+        if "top_k" not in state:
+            out["top_k"] = TOP_K
+        if "reflection_attempts" not in state:
+            out["reflection_attempts"] = 0
+        return out
 
     g = (
         StateGraph(RetrieveState)
@@ -313,6 +367,7 @@ def build_retrieve_subgraph(tools: list, languages: List[str]) -> Any:
         .add_node("after_tools", after_tools_node)
         .add_node("retrieve", retrieve_node)
         .add_node("augment", augment_node)
+        .add_node("reflection", reflection_node)
         .add_node("translate_after", translate_after_node)
         .add_edge(START, "inject_tools")
         .add_edge("inject_tools", "translate")
@@ -320,7 +375,8 @@ def build_retrieve_subgraph(tools: list, languages: List[str]) -> Any:
         .add_edge("tools", "after_tools")
         .add_edge("after_tools", "retrieve")
         .add_edge("retrieve", "augment")
-        .add_edge("augment", "translate_after")
+        .add_edge("augment", "reflection")
+        .add_conditional_edges("reflection", _reflection_condition, {"retry": "retrieve", "ok": "translate_after"})
         .add_edge("translate_after", END)
     )
     return g.compile()

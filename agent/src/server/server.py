@@ -61,10 +61,10 @@ def health():
     summary="Upload documents for indexing",
     description="Upload one or more files for indexing. Send as multipart/form-data. "
     "Each file is chunked, embedded (Gemini), and stored in Milvus. "
-    "Requires 'domains' (JSON array) with one domain per file.",
+    "Requires 'domains' and 'urls' as JSON arrays with one element per file.",
     responses={
         201: {"description": "Files accepted and indexing started"},
-        400: {"description": "Invalid domain or no files provided"},
+        400: {"description": "Invalid domain, url, or no files provided"},
     },
 )
 async def upload(
@@ -73,6 +73,10 @@ async def upload(
     domains: str = Form(
         ...,
         description="JSON array of domains, one per file, e.g. [\"AI\",\"Security\"]",
+    ),
+    urls: str = Form(
+        ...,
+        description="JSON array of URLs, one per file, e.g. [\"https://example.com/paper1\"]",
     ),
 ):
     if not files:
@@ -100,9 +104,29 @@ async def upload(
                 detail=f"Each domain must be one of: {', '.join(ALLOWED_DOMAINS)}",
             )
 
+    try:
+        url_list = json.loads(urls)
+    except json.JSONDecodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="urls must be a valid JSON array of strings",
+        )
+    if not isinstance(url_list, list) or len(url_list) != len(files):
+        raise HTTPException(
+            status_code=400,
+            detail=f"urls must be an array with {len(files)} elements (one per file)",
+        )
+    for i, u in enumerate(url_list):
+        if not isinstance(u, str) or not u.strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"Each URL must be a non-empty string (file index {i})",
+            )
+    url_list = [u.strip() for u in url_list]
+
     items = []
     uploaded: list[dict[str, str]] = []
-    for f, dom in zip(files, domain_list):
+    for f, dom, url in zip(files, domain_list, url_list):
         contents = await f.read()
         if f.filename and f.filename.endswith(".pdf"):
             pdf_file = io.BytesIO(contents)
@@ -118,8 +142,9 @@ async def upload(
             "name": filename,
             "content": content,
             "domain": dom,
+            "url": url,
         })
-        uploaded.append({"file": filename, "domain": dom})
+        uploaded.append({"file": filename, "domain": dom, "url": url})
 
     out = await run_agent_async({"documents": items, "type": "upload"})
 

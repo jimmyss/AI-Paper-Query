@@ -59,6 +59,7 @@ class IndexingState(TypedDict, total=False):
     chunks: List[Dict[str, Any]]
     embeddings: List[List[float]]
     collection: Collection
+    index_time_s: float
 
 
 def _create_collection_schema() -> CollectionSchema:
@@ -90,6 +91,7 @@ def chunk_node(state: IndexingState) -> Dict[str, Any]:
         text = doc.get("content", "")
         doc_name = doc.get("name", "")
         domain = doc.get("domain", "Other")
+        doc_url = (doc.get("url") or "").strip()
         split_texts = TEXT_SPLITTER.split_text(text)
         for i, piece in enumerate(split_texts):
             chunks.append({
@@ -97,7 +99,7 @@ def chunk_node(state: IndexingState) -> Dict[str, Any]:
                 "domain": domain,
                 "chunk_index": i,
                 "text": piece,
-                "doc_url": "https://www.google.com",
+                "doc_url": doc_url,
             })
 
     return {"chunks": chunks}
