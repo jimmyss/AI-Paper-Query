@@ -19,15 +19,21 @@ def render_results_section(response: QueryResponse | None = None) -> None:
         return
 
     st.subheader("Answer")
-    st.write(response["answer"])
+    st.write(response.get("response", "No response."))
 
     st.divider()
-    st.subheader("Relevant Papers")
-    papers = response.get("papers", [])
-    if not isinstance(papers, list):
-        papers = []
-    if not papers:
+    st.subheader("Citations")
+    citations = response.get("citations", [])
+    if not isinstance(citations, list):
+        citations = []
+    if not citations:
         st.info("No relevant papers found.")
     else:
-        for idx, title in enumerate(papers, 1):
-            st.write(f"{idx}. {title}")
+        for idx, c in enumerate(citations, 1):
+            title = c.get("title", "Unknown") if isinstance(
+                c, dict) else "Unknown"
+            url = c.get("url", "") if isinstance(c, dict) else ""
+            if url:
+                st.markdown(f"{idx}. {title}. URL: {url}")
+            else:
+                st.write(f"{idx}. {title}")

@@ -1,30 +1,83 @@
 """
 API client for backend services (AI Agent, paper indexing, etc.).
 """
-from typing import Any, TypedDict
+import json
+import os
+from typing import TypedDict
+
+import requests
+
+
+AGENT_URL = os.environ.get("AGENT_URL", "http://localhost:8001").rstrip("/")
+
+
+class Citation(TypedDict):
+    title: str
+    url: str
 
 
 class QueryResponse(TypedDict):
-    answer: str
-    papers: list[str]  # paper titles only
+    response: str
+    citations: list[Citation]
 
 
-def upload_paper(file_bytes: bytes, filename: str, domain: str) -> bool:
+class UploadResult(TypedDict, total=False):
+    ok: bool
+    index_time_s: float
+
+
+def upload_papers(
+    items: list[tuple[bytes, str, str, str]],
+) -> UploadResult:
     """
-    Send an uploaded paper to the backend for indexing.
+    Send multiple papers to the backend for indexing in a single request.
+
+    Args:
+        items: List of (file_bytes, filename, domain, url) tuples.
+
+    Returns:
+        UploadResult with ok=True and optional index_time_s on success,
+        or ok=False on failure.
+    """
+    if not items:
+        return {"ok": True}
+    try:
+        files = [
+            ("files", (filename, file_bytes, "application/pdf"))
+            for file_bytes, filename, _, _ in items
+        ]
+        domains = json.dumps([domain for _, _, domain, _ in items])
+        urls = json.dumps([url for _, _, _, url in items])
+        r = requests.post(
+            f"{AGENT_URL}/upload",
+            files=files,
+            data={"domains": domains, "urls": urls},
+            timeout=120,
+        )
+        r.raise_for_status()
+        data = r.json()
+        result: UploadResult = {"ok": True}
+        if "index_time_s" in data:
+            result["index_time_s"] = float(data["index_time_s"])
+        return result
+    except requests.RequestException:
+        return {"ok": False}
+
+
+def upload_paper(file_bytes: bytes, filename: str, domain: str, url: str) -> UploadResult:
+    """
+    Send a single paper to the backend for indexing.
 
     Args:
         file_bytes: Raw PDF bytes.
         filename: Original filename.
         domain: Research domain (AI, Security, Other).
+        url: Source URL for the document.
 
     Returns:
-        True if the upload request succeeded, False otherwise.
+        UploadResult with ok and optional index_time_s.
     """
-    # TODO: Implement HTTP request to backend (e.g. POST /papers/index).
-    # Example: POST multipart/form-data or JSON with base64-encoded file to the AI Agent
-    # or indexing service; handle response and errors.
-    return True
+    return upload_papers([(file_bytes, filename, domain, url)])
 
 
 def submit_query(query: str) -> QueryResponse:
@@ -38,18 +91,28 @@ def submit_query(query: str) -> QueryResponse:
     Returns:
         QueryResponse with "answer" (str) and "papers" (list of paper title strings).
     """
-    # TODO: Implement HTTP request to backend (e.g. POST /query to AI Agent).
-    # Send only the query in the request body (e.g. {"query": query}). Nothing else.
-    # Response: {"answer": "...", "references": [...]}; map references to "papers" format.
-    # On success return that; on failure or until implemented, return mock below.
-    return {
-        "answer": "The answer to the question is bla bla bla",
-        "papers": [
-            "Advanced Techniques in Machine Learning: A Comprehensive Survey",
-            "Neural Network Architectures for Natural Language Processing",
-            "Cybersecurity Threats in Modern Cloud Infrastructure",
-            "Zero-Day Vulnerability Detection Using Machine Learning",
-            "Distributed Systems: Challenges and Solutions",
-            "Scalable Database Architectures for Big Data Applications",
+    try:
+        r = requests.post(
+            f"{AGENT_URL}/query",
+            json={"query": query},
+            timeout=30,
+        )
+        r.raise_for_status()
+        data = r.json()
+        query_response = data.get("query_response") or {}
+        if not isinstance(query_response, dict):
+            query_response = {}
+        response = query_response.get(
+            "response") or "No matching documents found."
+        raw_citations = query_response.get("citations") or []
+        citations = [
+            {"title": (c.get("title") if isinstance(c, dict) else None) or "Unknown",
+             "url": (c.get("url") if isinstance(c, dict) else None) or "Unknown"}
+            for c in raw_citations
         ]
-    }
+        return {"response": response, "citations": citations}
+    except requests.RequestException:
+        return {
+            "response": "Unable to reach the agent. Is it running?",
+            "citations": [],
+        }
