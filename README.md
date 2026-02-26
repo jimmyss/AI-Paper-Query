@@ -265,9 +265,9 @@ flowchart TB
 
 | # | Action | Explanation |
 |---|--------|--------------|
-| 1 | User → Streamlit | User types a question and selects the interface language (en, es, fr, it). Streamlit sends this with the chosen index algorithm. |
-| 2 | Streamlit → Agent (START) | Streamlit sends POST `/query` with JSON body: query, language, index_algo. The Agent routes to the Retrieve subgraph. |
-| 3 | START → Translate | The Retrieve subgraph begins at the translate node. The node has access to the user query and requested language. |
+| 1 | User → Streamlit | User types a question. Streamlit sends this with the chosen index algorithm. |
+| 2 | Streamlit → Agent (START) | Streamlit sends POST `/query` with JSON body: query, index_algo. The Agent routes to the Retrieve subgraph. |
+| 3 | START → Translate | The Retrieve subgraph begins at the translate node. The node has access to the user query. |
 | 4 | Translate → Cond1 | The LLM in the translate node may call the MCP translate tool. Cond1 represents the branch: is the query in a foreign language (non-English) and thus needs translation for retrieval? |
 | 5 | ToolNode → MCP Server | If translation is needed, the LLM issues a tool call; ToolNode executes it by calling the MCP server’s `translate_tool`, which returns the query in English. |
 | 6 | (ToolNode or Cond1) → Retrieve | The query used for retrieval is now in English (either originally or after MCP translation). |
