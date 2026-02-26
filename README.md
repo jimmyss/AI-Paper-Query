@@ -1,6 +1,15 @@
 # Research Assistant Agent
 
+_by aloiferm and shimaod_
+
+---
+
 A multilingual research assistant that indexes academic papers (PDF) and answers questions using RAG. Supports English, French, Spanish, and Italian via an MCP translation server.
+
+## Videos
+
+- **Demo:** https://drive.google.com/file/d/1ZLCEDu38yfQZsA1-vNsgQg2NpA4-AtwJ/view?usp=sharing
+- **Code walkthrough:** https://drive.google.com/file/d/1kckqRYzVZ40n3bbjdInzGNOmJ7SfYqAW/view?usp=sharing
 
 ## Architecture
 
