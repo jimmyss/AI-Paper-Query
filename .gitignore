@@ -1,2 +1,5 @@
 volumes/
 .env
+
+.venv/
+.ruff_cache/
