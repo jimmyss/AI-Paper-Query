@@ -186,15 +186,15 @@ flowchart TB
     TranslateAgent -->|"6. translate_tool"| MCPServer
 ```
 
-| # | Action | Explanation |
-|---|--------|--------------|
-| 1 | User ↔ Streamlit | The user uploads PDFs (with domain and URL) and asks questions in the Streamlit UI. All interaction with the system goes through this frontend. |
-| 2a | Streamlit → Agent (POST /upload) | When the user uploads files, Streamlit sends them to the Agent as multipart form data with domains, URLs, and the chosen index algorithm (HNSW or IVF_PQ). |
-| 2b | Streamlit → Agent (POST /query) | When the user submits a question, Streamlit sends the query text, language, and index algorithm to the Agent in JSON. |
-| 3 | Agent → RAG | The Agent invokes the RAG subgraph to index documents (upload path) or to search the vector store (query path). RAG handles chunking, embedding, and Milvus access. |
-| 4 | Agent → Translate Agent | For non-English queries or responses, the Agent uses an LLM plus MCP tools to translate the user query to English (for retrieval) and the final answer back to the user’s language. |
-| 5 | RAG → Milvus | RAG inserts new vectors into Milvus on upload and runs similarity search on query. Index type (HNSW or IVF_PQ) is chosen at upload time and reused for that collection. |
-| 6 | Translate Agent → MCP Server | The translate agent calls the MCP server’s `translate_tool` to perform the actual translation (Google Translate v2). |
+| #   | Action                           | Explanation                                                                                                                                                                         |
+| --- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | User ↔ Streamlit                 | The user uploads PDFs (with domain and URL) and asks questions in the Streamlit UI. All interaction with the system goes through this frontend.                                     |
+| 2a  | Streamlit → Agent (POST /upload) | When the user uploads files, Streamlit sends them to the Agent as multipart form data with domains, URLs, and the chosen index algorithm (HNSW or IVF_PQ).                          |
+| 2b  | Streamlit → Agent (POST /query)  | When the user submits a question, Streamlit sends the query text, language, and index algorithm to the Agent in JSON.                                                               |
+| 3   | Agent → RAG                      | The Agent invokes the RAG subgraph to index documents (upload path) or to search the vector store (query path). RAG handles chunking, embedding, and Milvus access.                 |
+| 4   | Agent → Translate Agent          | For non-English queries or responses, the Agent uses an LLM plus MCP tools to translate the user query to English (for retrieval) and the final answer back to the user’s language. |
+| 5   | RAG → Milvus                     | RAG inserts new vectors into Milvus on upload and runs similarity search on query. Index type (HNSW or IVF_PQ) is chosen at upload time and reused for that collection.             |
+| 6   | Translate Agent → MCP Server     | The translate agent calls the MCP server’s `translate_tool` to perform the actual translation (Google Translate v2).                                                                |
 
 ### Data flow
 
@@ -219,14 +219,14 @@ flowchart LR
     R -->|"6. Insert + build index in Milvus"| M
 ```
 
-| # | Action | Explanation |
-|---|--------|--------------|
-| 1 | User → Streamlit | User selects one or more PDFs and, for each file, chooses a domain (AI, Security, Other) and enters a source URL. The user also selects the index algorithm (HNSW or IVF_PQ). |
-| 2 | Streamlit → Agent | Streamlit sends a single POST request to `/upload` with the files as multipart form data and JSON arrays for domains and URLs. |
-| 3 | Agent → RAG | The Agent routes to the index subgraph and passes the extracted document text, metadata (domain, URL per file), and the chosen index algorithm. |
-| 4 | RAG → Gemini | RAG chunks each document with a text splitter, then sends each chunk to the Gemini embedding model (`gemini-embedding-001`) to produce a 3072-dimensional vector. |
-| 5 | Gemini → RAG | The embedding model returns the vectors to RAG. RAG collects them with document IDs and metadata for insertion. |
-| 6 | RAG → Milvus | RAG creates or uses the collection for the chosen algorithm, inserts the vectors and metadata, and builds the index (HNSW or IVF_PQ). Index time is returned to the Agent and then to the user. |
+| #   | Action            | Explanation                                                                                                                                                                                     |
+| --- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | User → Streamlit  | User selects one or more PDFs and, for each file, chooses a domain (AI, Security, Other) and enters a source URL. The user also selects the index algorithm (HNSW or IVF_PQ).                   |
+| 2   | Streamlit → Agent | Streamlit sends a single POST request to `/upload` with the files as multipart form data and JSON arrays for domains and URLs.                                                                  |
+| 3   | Agent → RAG       | The Agent routes to the index subgraph and passes the extracted document text, metadata (domain, URL per file), and the chosen index algorithm.                                                 |
+| 4   | RAG → Gemini      | RAG chunks each document with a text splitter, then sends each chunk to the Gemini embedding model (`gemini-embedding-001`) to produce a 3072-dimensional vector.                               |
+| 5   | Gemini → RAG      | The embedding model returns the vectors to RAG. RAG collects them with document IDs and metadata for insertion.                                                                                 |
+| 6   | RAG → Milvus      | RAG creates or uses the collection for the chosen algorithm, inserts the vectors and metadata, and builds the index (HNSW or IVF_PQ). Index time is returned to the Agent and then to the user. |
 
 **2. Query**
 
@@ -263,19 +263,19 @@ flowchart TB
     TranslateAfter -->|"10. Translate to user language"| MCPServer
 ```
 
-| # | Action | Explanation |
-|---|--------|--------------|
-| 1 | User → Streamlit | User types a question. Streamlit sends this with the chosen index algorithm. |
-| 2 | Streamlit → Agent (START) | Streamlit sends POST `/query` with JSON body: query, index_algo. The Agent routes to the Retrieve subgraph. |
-| 3 | START → Translate | The Retrieve subgraph begins at the translate node. The node has access to the user query. |
-| 4 | Translate → Cond1 | The LLM in the translate node may call the MCP translate tool. Cond1 represents the branch: is the query in a foreign language (non-English) and thus needs translation for retrieval? |
-| 5 | ToolNode → MCP Server | If translation is needed, the LLM issues a tool call; ToolNode executes it by calling the MCP server’s `translate_tool`, which returns the query in English. |
-| 6 | (ToolNode or Cond1) → Retrieve | The query used for retrieval is now in English (either originally or after MCP translation). |
-| 7 | Retrieve → Augment | The query (English) is embedded with Gemini, and Milvus is searched for the top-k similar chunks. Those chunks (and metadata) are passed to the augment node. |
-| 8 | Augment → Reflection | The augment node uses the LLM to generate an answer from the retrieved context. The draft answer and context are passed to the reflection node. |
-| 9 | Reflection → Cond2 | The reflection node runs a second LLM call to judge whether the answer is fully supported by the context. Cond2: if not supported and retries remain, the flow goes back to Retrieve; otherwise it continues. |
-| 10 | TranslateAfter → MCP Server | If the user’s language is not English, the final answer is translated back via the MCP `translate_tool` before returning. |
-| 11 | TranslateAfter → END | The Agent returns the response (and optional translation) plus citations to Streamlit. |
+| #   | Action                         | Explanation                                                                                                                                                                                                   |
+| --- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | User → Streamlit               | User types a question. Streamlit sends this with the chosen index algorithm.                                                                                                                                  |
+| 2   | Streamlit → Agent (START)      | Streamlit sends POST `/query` with JSON body: query, index_algo. The Agent routes to the Retrieve subgraph.                                                                                                   |
+| 3   | START → Translate              | The Retrieve subgraph begins at the translate node. The node has access to the user query.                                                                                                                    |
+| 4   | Translate → Cond1              | The LLM in the translate node may call the MCP translate tool. Cond1 represents the branch: is the query in a foreign language (non-English) and thus needs translation for retrieval?                        |
+| 5   | ToolNode → MCP Server          | If translation is needed, the LLM issues a tool call; ToolNode executes it by calling the MCP server’s `translate_tool`, which returns the query in English.                                                  |
+| 6   | (ToolNode or Cond1) → Retrieve | The query used for retrieval is now in English (either originally or after MCP translation).                                                                                                                  |
+| 7   | Retrieve → Augment             | The query (English) is embedded with Gemini, and Milvus is searched for the top-k similar chunks. Those chunks (and metadata) are passed to the augment node.                                                 |
+| 8   | Augment → Reflection           | The augment node uses the LLM to generate an answer from the retrieved context. The draft answer and context are passed to the reflection node.                                                               |
+| 9   | Reflection → Cond2             | The reflection node runs a second LLM call to judge whether the answer is fully supported by the context. Cond2: if not supported and retries remain, the flow goes back to Retrieve; otherwise it continues. |
+| 10  | TranslateAfter → MCP Server    | If the user’s language is not English, the final answer is translated back via the MCP `translate_tool` before returning.                                                                                     |
+| 11  | TranslateAfter → END           | The Agent returns the response (and optional translation) plus citations to Streamlit.                                                                                                                        |
 
 ### User Request Lifecycle
 
@@ -305,16 +305,16 @@ flowchart TB
     Display --> End
 ```
 
-| # | Step | Explanation |
-|---|------|--------------|
-| 1 | User initiates action | The user decides to upload papers and opens the upload section in Streamlit. |
-| 2 | Streamlit captures input | The user selects PDF files and, for each file, picks a domain (AI, Security, Other) and enters a URL. The index algorithm (HNSW or IVF_PQ) is also selected. |
-| 3 | HTTP request to Agent | Streamlit builds a multipart POST request to the Agent’s `/upload` endpoint with files, domains, urls, and index_algo. |
-| 4 | Agent routes request | The Agent receives the request and routes to the upload (index) path of the LangGraph pipeline. |
-| 5 | Processing | The index subgraph runs: chunk documents, embed with Gemini, insert into Milvus, and build the index. |
-| 6 | Response to Streamlit | The Agent returns HTTP 201 with the list of uploaded files and, if available, index_time_s. |
-| 7 | Streamlit displays result | The UI shows success and any indexing time or error message. |
-| 8 | User receives result | The user sees the outcome and can upload more files or switch to asking questions. |
+| #   | Step                      | Explanation                                                                                                                                                  |
+| --- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | User initiates action     | The user decides to upload papers and opens the upload section in Streamlit.                                                                                 |
+| 2   | Streamlit captures input  | The user selects PDF files and, for each file, picks a domain (AI, Security, Other) and enters a URL. The index algorithm (HNSW or IVF_PQ) is also selected. |
+| 3   | HTTP request to Agent     | Streamlit builds a multipart POST request to the Agent’s `/upload` endpoint with files, domains, urls, and index_algo.                                       |
+| 4   | Agent routes request      | The Agent receives the request and routes to the upload (index) path of the LangGraph pipeline.                                                              |
+| 5   | Processing                | The index subgraph runs: chunk documents, embed with Gemini, insert into Milvus, and build the index.                                                        |
+| 6   | Response to Streamlit     | The Agent returns HTTP 201 with the list of uploaded files and, if available, index_time_s.                                                                  |
+| 7   | Streamlit displays result | The UI shows success and any indexing time or error message.                                                                                                 |
+| 8   | User receives result      | The user sees the outcome and can upload more files or switch to asking questions.                                                                           |
 
 **2. Query**
 
@@ -349,17 +349,45 @@ flowchart TB
     Display --> End
 ```
 
-| # | Step | Explanation |
-|---|------|--------------|
-| 1 | User enters question | The user types a question in the query box. |
-| 2 | Streamlit captures query | Streamlit reads the query text and index algorithm when the user clicks Submit. |
-| 3 | POST /query to Agent | Streamlit sends a JSON body to the Agent’s `/query` endpoint: query, language, index_algo. |
-| 4 | Agent routes to Retrieve subgraph | The Agent invokes the LangGraph pipeline with type=query and enters the Retrieve subgraph. |
-| 5 | Translate (query to EN if needed) | If the query is not in English, the LLM may call the MCP translate tool to produce an English version for vector search. |
-| 6 | Retrieve | The (English) query is embedded, and Milvus is searched for the top-k chunks. Retrieved chunks and metadata are passed forward. |
-| 7 | Augment | The LLM generates an answer from the retrieved context. |
-| 8 | Reflection | A critic LLM checks whether the answer is supported by the context; if not and retries remain, the flow returns to Retrieve; otherwise it continues. |
-| 9 | Translate after | If the user’s language is not English, the final answer is translated back via MCP before the Agent responds. |
-| 10 | Agent returns query_response | The Agent returns HTTP 200 with the answer text and a list of citations (title, url). |
-| 11 | Streamlit displays answer and citations | The UI shows the response and clickable citation links. |
-| 12 | User receives result | The user reads the answer and can follow citations or ask another question. |
+| #   | Step                                    | Explanation                                                                                                                                          |
+| --- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | User enters question                    | The user types a question in the query box.                                                                                                          |
+| 2   | Streamlit captures query                | Streamlit reads the query text and index algorithm when the user clicks Submit.                                                                      |
+| 3   | POST /query to Agent                    | Streamlit sends a JSON body to the Agent’s `/query` endpoint: query, language, index_algo.                                                           |
+| 4   | Agent routes to Retrieve subgraph       | The Agent invokes the LangGraph pipeline with type=query and enters the Retrieve subgraph.                                                           |
+| 5   | Translate (query to EN if needed)       | If the query is not in English, the LLM may call the MCP translate tool to produce an English version for vector search.                             |
+| 6   | Retrieve                                | The (English) query is embedded, and Milvus is searched for the top-k chunks. Retrieved chunks and metadata are passed forward.                      |
+| 7   | Augment                                 | The LLM generates an answer from the retrieved context.                                                                                              |
+| 8   | Reflection                              | A critic LLM checks whether the answer is supported by the context; if not and retries remain, the flow returns to Retrieve; otherwise it continues. |
+| 9   | Translate after                         | If the user’s language is not English, the final answer is translated back via MCP before the Agent responds.                                        |
+| 10  | Agent returns query_response            | The Agent returns HTTP 200 with the answer text and a list of citations (title, url).                                                                |
+| 11  | Streamlit displays answer and citations | The UI shows the response and clickable citation links.                                                                                              |
+| 12  | User receives result                    | The user reads the answer and can follow citations or ask another question.                                                                          |
+
+---
+
+## Experiments
+
+We ran indexing experiments to compare **HNSW** and **IVF_PQ** in Milvus using the same document set.
+
+### Setup
+
+- **Corpus:** 30 PDF papers
+- **Total size:** 27.2 MB
+- **Citations:** The list of papers and their citations can be found in [docs/PAPERS.md](docs/PAPERS.md).
+
+### Results
+
+| Index type | Indexing time | Index size |
+| ---------- | ------------- | ---------- |
+| HNSW       | 56.2 s        | 48.9 MB    |
+| IVF_PQ     | 76.7 s        | 4.1 MB     |
+
+**Observations**
+
+- **HNSW** indexed faster (56.2 s vs 76.7 s) but used much more disk (48.9 MB vs 4.1 MB).
+- **IVF_PQ** took about 36% longer to build but produced an index about 12× smaller, which can matter for memory and storage at scale.
+
+So the trade-off is speed vs footprint: HNSW for faster indexing and likely lower latency search; IVF_PQ for smaller index size when storage or memory is constrained.
+
+---
