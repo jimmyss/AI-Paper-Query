@@ -1,60 +1,58 @@
-# New LangGraph Project
+# Research Assistant Agent
 
-[![CI](https://github.com/langchain-ai/new-langgraph-project/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/langchain-ai/new-langgraph-project/actions/workflows/unit-tests.yml)
-[![Integration Tests](https://github.com/langchain-ai/new-langgraph-project/actions/workflows/integration-tests.yml/badge.svg)](https://github.com/langchain-ai/new-langgraph-project/actions/workflows/integration-tests.yml)
+LangGraph-based agent that indexes PDF papers and answers questions over them. It exposes an HTTP API used by the Streamlit app and supports two flows: **upload** (chunk, embed, store in Milvus) and **query** (optional translation via MCP, retrieval, LLM answer with citations and fact-check).
 
-This template demonstrates a simple application implemented using [LangGraph](https://github.com/langchain-ai/langgraph), designed for showing how to get started with [LangGraph Server](https://langchain-ai.github.io/langgraph/concepts/langgraph_server/#langgraph-server) and using [LangGraph Studio](https://langchain-ai.github.io/langgraph/concepts/langgraph_studio/), a visual debugging IDE.
+## Features
 
-<div align="center">
-  <img src="./static/studio_ui.png" alt="Graph view in LangGraph studio UI" width="75%" />
-</div>
+- **Upload:** PDFs with domain (AI, Security, Other) and URL per file; chunking, Gemini embeddings, and indexing into Milvus with **HNSW** or **IVF_PQ**.
+- **Query:** Natural-language questions in **English, Spanish, French, or Italian**; optional translation via MCP; retrieval from Milvus; Gemini-generated answer with citations and a reflection/fact-check step.
 
-The core logic defined in `src/agent/graph.py`, showcases an single-step application that responds with a fixed string and the configuration provided.
+## Dependencies
 
-You can extend this graph to orchestrate more complex agentic workflows that can be visualized and debugged in LangGraph Studio.
+- **Gemini:** Embeddings and chat (`GOOGLE_API_KEY` or `GEMINI_API_KEY`).
+- **Milvus:** Vector store. Unset → Milvus Lite (local `./milvus.db`). For a server, set `MILVUS_HOST` and `MILVUS_PORT`.
+- **MCP translator (optional):** For non-English queries, the agent calls an MCP translation tool. Default URL: `http://localhost:9000/mcp` (`MCP_TOOL_URL`).
 
-## Getting Started
+## Setup
 
-1. Install dependencies, along with the [LangGraph CLI](https://langchain-ai.github.io/langgraph/concepts/langgraph_cli/), which will be used to run the server.
+1. From the `agent` directory, create a virtual environment and install the package in editable mode (and the LangGraph CLI if you use Studio):
+
+   ```bash
+   python -m venv venv
+   source venv/bin/activate   # Windows: venv\Scripts\activate
+   pip install -e .
+   pip install "langgraph-cli[inmem]"   # optional, for langgraph dev / Studio
+   ```
+
+2. Copy `.env.example` to `.env` and set at least:
+   - `GOOGLE_API_KEY` or `GEMINI_API_KEY` for Gemini.
+   - Optionally `MCP_TOOL_URL` if the translator MCP server is not at `http://localhost:9000/mcp`.
+   - Optionally `MILVUS_URI` / `MILVUS_HOST` / `MILVUS_PORT` if not using Milvus Lite.
+   - Optionally LangSmith keys for tracing.
+
+## Run
+
+**HTTP API (FastAPI)** – from the `agent` directory:
 
 ```bash
-cd path/to/your/app
-pip install -e . "langgraph-cli[inmem]"
+uvicorn server.server:app --host 0.0.0.0 --port 8001
 ```
 
-2. (Optional) Customize the code and project as needed. Create a `.env` file if you need to use secrets.
+The API listens on port **8001**: `GET /health`, `POST /upload`, `POST /query`. The Streamlit app uses `AGENT_BASE_URL=http://localhost:8001` by default.
+
+**LangGraph Studio (optional)** – for local graph debugging:
 
 ```bash
-cp .env.example .env
-```
-
-If you want to enable LangSmith tracing, add your LangSmith API key to the `.env` file.
-
-```text
-# .env
-LANGSMITH_API_KEY=lsv2...
-```
-
-3. Start the LangGraph Server.
-
-```shell
 langgraph dev
 ```
 
-For more information on getting started with LangGraph Server, [see here](https://langchain-ai.github.io/langgraph/tutorials/langgraph-platform/local-server/).
+See [LangGraph Server](https://langchain-ai.github.io/langgraph/tutorials/langgraph-platform/local-server/) for details.
 
-## How to customize
+## Project layout
 
-1. **Define runtime context**: Modify the `Context` class in the `graph.py` file to expose the arguments you want to configure per assistant. For example, in a chatbot application you may want to define a dynamic system prompt or LLM to use. For more information on runtime context in LangGraph, [see here](https://langchain-ai.github.io/langgraph/agents/context/?h=context#static-runtime-context).
-
-2. **Extend the graph**: The core logic of the application is defined in [graph.py](./src/agent/graph.py). You can modify this file to add new nodes, edges, or change the flow of information.
-
-## Development
-
-While iterating on your graph in LangGraph Studio, you can edit past state and rerun your app from previous states to debug specific nodes. Local changes will be automatically applied via hot reload.
-
-Follow-up requests extend the same thread. You can create an entirely new thread, clearing previous history, using the `+` button in the top right.
-
-For more advanced features and examples, refer to the [LangGraph documentation](https://langchain-ai.github.io/langgraph/). These resources can help you adapt this template for your specific use case and build more sophisticated conversational agents.
-
-LangGraph Studio also integrates with [LangSmith](https://smith.langchain.com/) for more in-depth tracing and collaboration with teammates, allowing you to analyze and optimize your chatbot's performance.
+- `src/agent/graph.py` – Main LangGraph: route → **index** subgraph (upload) or **retrieve** subgraph (query).
+- `src/agent/rag.py` – Index subgraph: chunk → embed (Gemini) → insert into Milvus.
+- `src/agent/retrieve.py` – Retrieve subgraph: translate (MCP) → retrieve → LLM answer + reflection/citations.
+- `src/agent/types.py` – Shared types (domains, languages, index algos, `QueryResponse`, etc.).
+- `src/server/server.py` – FastAPI app: `/health`, `/upload`, `/query`.
+- `langgraph.json` – LangGraph Server config (graph entrypoint).
