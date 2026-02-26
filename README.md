@@ -321,7 +321,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     Start([User request])
-    Init[1. User enters question and language]
+    Init[1. User enters question]
     UI[2. Streamlit captures query]
     Send[3. POST /query to Agent]
     Route[4. Agent routes to Retrieve subgraph]
@@ -351,8 +351,8 @@ flowchart TB
 
 | # | Step | Explanation |
 |---|------|--------------|
-| 1 | User enters question and language | The user types a question in the query box and selects the language (en, es, fr, it) for the interface/response. |
-| 2 | Streamlit captures query | Streamlit reads the query text and selected language (and index algorithm) when the user clicks Submit. |
+| 1 | User enters question | The user types a question in the query box. |
+| 2 | Streamlit captures query | Streamlit reads the query text and index algorithm when the user clicks Submit. |
 | 3 | POST /query to Agent | Streamlit sends a JSON body to the Agent’s `/query` endpoint: query, language, index_algo. |
 | 4 | Agent routes to Retrieve subgraph | The Agent invokes the LangGraph pipeline with type=query and enters the Retrieve subgraph. |
 | 5 | Translate (query to EN if needed) | If the query is not in English, the LLM may call the MCP translate tool to produce an English version for vector search. |
