@@ -13,7 +13,7 @@ ingress:
 
 image:
   repository: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/agent
-  tag: v3
+  tag: v5
   pullPolicy: Always
 
 service:

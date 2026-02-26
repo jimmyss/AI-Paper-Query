@@ -113,7 +113,7 @@ def submit_query(query: str, language: str = "en", index_algo: str = "HNSW") -> 
         r = requests.post(
             f"{BASE_URL}/query",
             json={"query": query, "language": language, "index_algo": algo},
-            timeout=30,
+            timeout=120,
         )
         r.raise_for_status()
         data = r.json()

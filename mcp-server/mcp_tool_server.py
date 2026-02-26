@@ -1,6 +1,7 @@
 from __future__ import annotations
 import os
 
+import requests as _requests
 from google.cloud import translate_v2 as translate
 
 from typing import Any, Dict
@@ -12,18 +13,30 @@ mcp = FastMCP("Translator Tool (FastMCP)")
 SUPPORTED_LANGUAGES = {"en", "es", "fr", "it"}
 
 _client = None
+_api_key: str | None = None
 
 
-def _get_client() -> translate.Client:
-    global _client
-    if _client is None:
-        api_key = os.environ.get("GOOGLE_API_KEY")
-        if api_key:
-            _client = translate.Client(client_options={"api_key": api_key})
-        else:
-            # Fall back to GOOGLE_APPLICATION_CREDENTIALS service account
-            _client = translate.Client()
-    return _client
+def _init():
+    global _client, _api_key
+    _api_key = os.environ.get("GOOGLE_API_KEY")
+    if not _api_key:
+        # Fall back to GOOGLE_APPLICATION_CREDENTIALS service account
+        _client = translate.Client()
+
+
+_init()
+
+
+def _translate_with_api_key(text: str, source_lang: str, target_lang: str) -> str:
+    """Call Translation v2 REST endpoint directly with API key in query string."""
+    resp = _requests.post(
+        "https://translation.googleapis.com/language/translate/v2",
+        params={"key": _api_key},
+        json={"q": text, "source": source_lang, "target": target_lang, "format": "text"},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    return resp.json()["data"]["translations"][0]["translatedText"]
 
 
 @mcp.tool(
@@ -52,8 +65,10 @@ def translate_tool(text: str, source_lang: str, target_lang: str) -> str:
     if source_lang == target_lang:
         return text
 
-    client = _get_client()
-    result = client.translate(
+    if _api_key:
+        return _translate_with_api_key(text, source_lang, target_lang)
+
+    result = _client.translate(
         text, source_language=source_lang, target_language=target_lang)
     return result["translatedText"]
 

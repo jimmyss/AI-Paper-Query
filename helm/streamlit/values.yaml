@@ -8,7 +8,7 @@ ingress:
 
 image:
   repository: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/streamlit
-  tag: v2
+  tag: v3
   pullPolicy: Always
 
 service:

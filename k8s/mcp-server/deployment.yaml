@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: mcp-server
-          image: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/mcp-server:latest
+          image: us-west1-docker.pkg.dev/genai-course-project-485600/research-assistant/mcp-server:v3
           imagePullPolicy: Always
           ports:
             - containerPort: 9000
