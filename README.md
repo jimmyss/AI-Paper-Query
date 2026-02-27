@@ -415,6 +415,9 @@ So the trade-off is speed vs footprint: HNSW for faster indexing and likely lowe
 - **Stateless agent, single MCP at startup:** The agent loads MCP tools once at startup. If the MCP server is unavailable at that moment, the agent fails to start (e.g. CrashLoopBackOff on GKE). There is no lazy connection or fallback when MCP is down.
 - **Single LLM and embedding stack:** All embeddings use `gemini-embedding-001` and all chat/reflection use `gemini-2.5-flash`. There is no configuration to switch models or use fallbacks.
 - **Fixed chunking:** Chunk size (600 characters) and overlap (20) are fixed. Long documents are split with this strategy only; there is no semantic or configurable chunking.
+- **Scalablility:** Current services including agent, streamlit, milvus, and mcp server are not scalable. HPA or VPA might need to be considered in the future.
+- **RAG output:** After each query, rag will search for the top 2 papers that are hightly correlated with user's question. In real practice, users' query may corresponds to multiple papers and we can not handle this right now.
+
 
 ---
 
