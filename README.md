@@ -9,7 +9,7 @@ A multilingual research assistant that indexes academic papers (PDF) and answers
 ## Videos
 
 - **Demo:** https://drive.google.com/file/d/1ZLCEDu38yfQZsA1-vNsgQg2NpA4-AtwJ/view?usp=sharing
-- **Code walkthrough:** https://drive.google.com/file/d/1kckqRYzVZ40n3bbjdInzGNOmJ7SfYqAW/view?usp=sharing
+- **Code walkthrough:** https://drive.google.com/file/d/10ztR3X_1d9OFYnyDqJrKu7bs9Ri1j7W3/view?usp=sharing
 
 ## Architecture
 
